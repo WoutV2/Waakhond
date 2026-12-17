@@ -25,7 +25,6 @@ SIT_TRANSFORM_MS = 500
 
 ALARM_BEEP_FREQ_HZ = 800
 ALARM_BEEP_DURATION_MS = 100
-ALARM_BEEP_INTERVAL_MS = 500
 
 MOVEMENTS: dict[str, tuple[int, int]] = {
     "FORWARD": (80, 0),
@@ -41,7 +40,6 @@ class ServerState:
     def __init__(self) -> None:
         self.is_sitting = False
         self.alarm_active = False
-        self.last_beep_ms = 0
 
 
 def connect_wifi() -> object:
@@ -105,10 +103,9 @@ def _stand_up(mechdog: object, state: ServerState) -> None:
     state.is_sitting = False
 
 
-def _pulse_alarm_buzzer(beep: object, state: ServerState) -> None:
-    """Trigger one short buzzer pulse and record the timestamp."""
+def _pulse_alarm_buzzer(beep: object) -> None:
+    """Trigger one short buzzer beep."""
     beep.playTone(ALARM_BEEP_FREQ_HZ, ALARM_BEEP_DURATION_MS, True)
-    state.last_beep_ms = time.ticks_ms()
 
 
 def _execute_instant_command(
@@ -142,7 +139,7 @@ def _execute_instant_command(
     if command == "ALARM":
         mechdog.move(0, 0)
         state.alarm_active = True
-        _pulse_alarm_buzzer(beep, state)
+        _pulse_alarm_buzzer(beep)
         return "OK:ALARM", True
 
     if command == "CLEAR_ALARM":
@@ -206,11 +203,6 @@ def start_udp_server(mechdog: object, wlan: object, beep: object) -> None:
         running = True
         while running:
             ensure_wifi_connected(wlan)
-            if state.alarm_active and (
-                time.ticks_diff(time.ticks_ms(), state.last_beep_ms)
-                >= ALARM_BEEP_INTERVAL_MS
-            ):
-                _pulse_alarm_buzzer(beep, state)
 
             try:
                 data, address = sock.recvfrom(128)
