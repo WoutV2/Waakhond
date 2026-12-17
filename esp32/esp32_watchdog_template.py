@@ -14,8 +14,8 @@ import Hiwonder
 from HW_MechDog import MechDog
 
 # Wi-Fi configuration (fill in before flashing to ESP32)
-SSID = "oplus_co_aphltq"
-PASSWORD = "pxgl0485"
+SSID = "YOUR_WIFI_SSID"
+PASSWORD = "YOUR_WIFI_PASSWORD"
 
 UDP_PORT = 5005
 MAX_DURATION = 2.0

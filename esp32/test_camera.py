@@ -3,8 +3,8 @@ import socket
 import time
 from HW_MechDog import MechDog
 
-SSID = "oplus_co_aphltq"
-PASSWORD = "pxgl0485"
+SSID = "YOUR_WIFI_SSID"
+PASSWORD = "YOUR_WIFI_PASSWORD"
 UDP_PORT = 5005
 
 
