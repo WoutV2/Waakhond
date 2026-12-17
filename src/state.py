@@ -5,7 +5,7 @@ import os
 import threading
 from pathlib import Path
 from typing import Literal
-from src.models import DogState, RuntimeSnapshot, utc_now
+from src.models import DogState, RiskLevel, RuntimeSnapshot, utc_now
 
 StatusFieldName = Literal["camera_status", "robot_status", "vlm_status"]
 
@@ -38,6 +38,38 @@ class SharedWatchdogState:
             self._snapshot.dog_state = new_state
             self._snapshot.updated_at = utc_now()
         self.persist_state()
+
+    def try_enter_analyzing(self) -> bool:
+        """Atomically switch from WATCHING to ANALYZING only while the robot is sitting."""
+        entered = False
+        with self._lock:
+            if (
+                self._snapshot.dog_state == DogState.WATCHING
+                and self._snapshot.robot_pose == "sitting"
+                and not self._stop_event.is_set()
+            ):
+                self._snapshot.dog_state = DogState.ANALYZING
+                self._snapshot.updated_at = utc_now()
+                entered = True
+        if entered:
+            self.persist_state()
+        return entered
+
+    def promote_to_alerting(self) -> bool:
+        """Atomically switch from ANALYZING (or WATCHING) to ALERTING while sitting."""
+        entered = False
+        with self._lock:
+            if (
+                self._snapshot.dog_state in (DogState.ANALYZING, DogState.WATCHING)
+                and self._snapshot.robot_pose == "sitting"
+                and not self._stop_event.is_set()
+            ):
+                self._snapshot.dog_state = DogState.ALERTING
+                self._snapshot.updated_at = utc_now()
+                entered = True
+        if entered:
+            self.persist_state()
+        return entered
 
     def try_enter_alerting(self) -> bool:
         """Atomically switch from WATCHING to ALERTING only while the robot is sitting."""
@@ -115,13 +147,74 @@ class SharedWatchdogState:
         self,
         change_ratio: float,
         skipped_while_moving: bool = False,
+        consecutive_hits: int = 0,
     ) -> None:
-        """Update the latest observed motion ratio and skipped-frame counter."""
+        """Update the latest observed motion ratio, hit streak, and skipped-frame counter."""
         with self._lock:
             self._snapshot.last_change_ratio = round(change_ratio, 4)
+            self._snapshot.consecutive_hits = max(0, consecutive_hits)
             if skipped_while_moving:
                 self._snapshot.motion_checks_skipped += 1
             self._snapshot.updated_at = utc_now()
+
+    def set_detector_config(self, confirm_frames: int, area_threshold: float) -> None:
+        """Store active detector threshold settings for dashboard/HUD display."""
+        with self._lock:
+            self._snapshot.confirm_frames_required = max(1, confirm_frames)
+            self._snapshot.motion_threshold = area_threshold
+            self._snapshot.updated_at = utc_now()
+        self.persist_state()
+
+    def increment_false_alarms_filtered(self) -> int:
+        """Increment count of triggers dismissed by VLM as lighting/empty-room false alarms."""
+        with self._lock:
+            self._snapshot.false_alarms_filtered += 1
+            self._snapshot.updated_at = utc_now()
+            total = self._snapshot.false_alarms_filtered
+        self.persist_state()
+        return total
+
+    def increment_duplicates_suppressed(self) -> int:
+        """Increment count of repeat triggers suppressed during an ongoing incident."""
+        with self._lock:
+            self._snapshot.duplicates_suppressed += 1
+            self._snapshot.updated_at = utc_now()
+            total = self._snapshot.duplicates_suppressed
+        self.persist_state()
+        return total
+
+    def set_alarm_active(self, active: bool) -> None:
+        """Record whether the robot buzzer/light alarm is currently active."""
+        changed = False
+        with self._lock:
+            if self._snapshot.alarm_active != active:
+                self._snapshot.alarm_active = active
+                self._snapshot.updated_at = utc_now()
+                changed = True
+        if changed:
+            self.persist_state()
+
+    def set_vlm_verdict(self, summary: str, risk: RiskLevel | None) -> None:
+        """Store the latest VLM verdict summary and risk level for the HUD/dashboard."""
+        with self._lock:
+            self._snapshot.last_vlm_summary = summary
+            self._snapshot.last_vlm_risk = risk
+            self._snapshot.updated_at = utc_now()
+        self.persist_state()
+
+    def set_active_incident(
+        self,
+        incident_id: str | None,
+        risk: RiskLevel | None,
+        awaiting_operator: bool,
+    ) -> None:
+        """Update the active incident waiting on operator acknowledgment or cooldown."""
+        with self._lock:
+            self._snapshot.active_incident_id = incident_id
+            self._snapshot.active_incident_risk = risk
+            self._snapshot.awaiting_operator = awaiting_operator
+            self._snapshot.updated_at = utc_now()
+        self.persist_state()
 
     def increment_confirmed_triggers(self) -> int:
         """Increment confirmed stationary trigger count and return the new total."""

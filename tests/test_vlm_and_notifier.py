@@ -165,3 +165,86 @@ def test_discord_notifier_dry_run_and_retry(
     assert retry_result.status == "sent"
     assert retry_result.attempts == 3
     assert flaky_post.calls == 3
+
+
+def test_vlm_dual_image_warmup_and_quiet_report() -> None:
+    """Verify Before/After dual-image inference, keep_alive warmup, and quiet log report."""
+    baseline = np.full((120, 160, 3), 50, dtype=np.uint8)
+    current = np.full((120, 160, 3), 200, dtype=np.uint8)
+    ts = datetime(2026, 12, 16, 14, 5, 0)
+
+    client = FakeOllamaClientSuccess(
+        '{"description_nl": "Er is geen persoon zichtbaar, alleen lichtverschuiving.", '
+        '"risk_level": "laag", "is_relevant_incident": false, '
+        '"scene_category": "licht_of_schaduw", "observed_objects": [], '
+        '"change_summary_nl": "Algemene helderheid nam toe."}'
+    )
+    analyzer = VlmAnalyzer(
+        model="gemma4:e4b",
+        keep_alive="15m",
+        send_baseline_image=True,
+        client=client,
+    )
+
+    ok, status_label = analyzer.warmup()
+    assert ok is True
+    assert "warm" in status_label
+    assert client.calls[0]["keep_alive"] == "15m"
+
+    result = analyzer.analyze_frame(current, ts, baseline_frame=baseline)
+    assert result.used_fallback is False
+    assert result.observation.is_relevant_incident is False
+    assert result.observation.scene_category == "licht_of_schaduw"
+    assert len(client.calls[1]["messages"][1]["images"]) == 2  # type: ignore[index]
+
+    quiet_obs = VlmObservation(description_nl="Persoon loopt rustig voorbij", risk_level="laag")
+    quiet_report = format_dutch_report(quiet_obs, ts, alarm_activated=False)
+    assert "Gelogd zonder alarm; waakhond blijft monitoren." in quiet_report
+
+    failing = VlmAnalyzer(model="gemma4:e4b", client=FakeOllamaClientError())
+    warm_ok, warm_status = failing.warmup()
+    assert warm_ok is False
+    assert "offline" in warm_status
+
+
+def test_discord_notifier_includes_escalation_and_objects(
+    tmp_path: Path,
+    noop_sleep: Callable[[float], None],
+) -> None:
+    """Verify Discord embed includes Urgent header, Escalatie, Categorie, and Voorwerpen."""
+    snapshot = tmp_path / "snap.jpg"
+    snapshot.write_bytes(b"\xff\xd8\xff\xe0test-jpeg")
+
+    captured_payloads: list[str] = []
+
+    def fake_post(url: str, **kwargs: object) -> FakeHttpResponse:
+        del url
+        data = kwargs["data"]
+        assert isinstance(data, dict)
+        captured_payloads.append(str(data["payload_json"]))
+        return FakeHttpResponse(204)
+
+    record = IncidentRecord(
+        trigger_reason="stationary_motion",
+        change_ratio=0.22,
+        description_nl="Persoon bij deur met rugzak en gereedschap",
+        risk_level="hoog",
+        report_nl="Incident om 14:10. Persoon bij deur. Risico: hoog.",
+        latency_seconds=1.1,
+        image_path=str(snapshot),
+        discord_status="dry_run",
+        scene_category="persoon",
+        observed_objects=["rugzak", "gereedschap"],
+        escalated_from="middel",
+    )
+    notifier = DiscordNotifier(
+        webhook_url="https://discord.com/api/webhooks/fake/token",
+        post_func=fake_post,
+        sleep_func=noop_sleep,
+    )
+    res = notifier.send_alert(record, snapshot)
+    assert res.status == "sent"
+    assert len(captured_payloads) == 1
+    assert "URGENT" in captured_payloads[0]
+    assert "Escalatie" in captured_payloads[0]
+    assert "rugzak, gereedschap" in captured_payloads[0]
