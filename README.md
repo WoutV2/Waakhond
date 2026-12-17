@@ -72,17 +72,6 @@ docker compose up -d
 
 ---
 
-## Map Verplaatsen
-
-De code, configuratie en tests gebruiken interne `src.*` imports en werken zelfstandig in elke map. Let op dat een Python `.venv` op Windows vaste paden bevat: als je `waakhond/` verplaatst, maak `.venv` dan eenmalig opnieuw aan:
-
-```powershell
-Remove-Item -Recurse -Force .venv
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-```
-
----
 
 ## Offline Tests Draaien
 

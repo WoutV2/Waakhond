@@ -40,9 +40,13 @@ def open_cv2_capture(source: int | str) -> cv2.VideoCapture:
     if isinstance(source, int) and os.name == "nt":
         capture = cv2.VideoCapture(source, cv2.CAP_DSHOW)
         if capture.isOpened():
+            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             return capture
         capture.release()
-    return cv2.VideoCapture(source)
+    capture = cv2.VideoCapture(source)
+    if capture.isOpened():
+        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return capture
 
 
 def _safe_release_capture(
@@ -76,6 +80,10 @@ class BaseCamera(ABC):
     @abstractmethod
     def close(self) -> None:
         """Release camera resources cleanly."""
+
+    def flush_buffer(self, max_frames: int = 4) -> None:
+        """Discard stale buffered frames before capturing a stationary baseline."""
+        del max_frames
 
 
 class CameraStream(BaseCamera):
@@ -170,6 +178,21 @@ class CameraStream(BaseCamera):
             self._closed = True
             self._release_capture()
             self._status = "closed"
+
+    def flush_buffer(self, max_frames: int = 4) -> None:
+        """Drain buffered frames via `grab()` so the next read is fresh."""
+        with self._lock:
+            if self._closed or self._capture is None or not self._capture.isOpened():
+                return
+            grab_fn = getattr(self._capture, "grab", None)
+            if not callable(grab_fn):
+                return
+            for _ in range(max(0, max_frames)):
+                try:
+                    if not grab_fn():
+                        break
+                except Exception:
+                    break
 
 
 class SyntheticCamera(BaseCamera):
