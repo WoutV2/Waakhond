@@ -174,10 +174,11 @@ def main(argv: list[str] | None = None) -> None:
     """Start the 3-task Waakhond engine and handle clean Ctrl+C shutdown."""
     args = parse_args(argv)
     config = load_config(overrides=build_cli_overrides(args))
+    discord_mode = "enabled" if config.discord_webhook_url else "dry-run"
     print(
         f"[WAAKHOND] Starting | backend={config.robot_backend} | "
         f"camera={config.camera_source} | model={config.vlm_model} | "
-        f"stationary_only={config.stationary_only}"
+        f"stationary_only={config.stationary_only} | discord={discord_mode}"
     )
 
     engine = build_engine(config)

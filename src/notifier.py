@@ -1,7 +1,9 @@
 """Discord Webhook notifier with JPEG snapshot upload and retry/backoff."""
 from __future__ import annotations
 
+import argparse
 import json
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -165,3 +167,70 @@ class DiscordNotifier:
             detail=last_error,
             attempts=self.max_attempts,
         )
+
+
+def _resolve_test_image(image_arg: Path | None, snapshots_dir: Path) -> Path | None:
+    """Return `--image` when given, or the newest JPEG snapshot in `snapshots_dir`."""
+    if image_arg is not None:
+        return image_arg
+    if not snapshots_dir.is_dir():
+        return None
+    candidates = sorted(
+        snapshots_dir.glob("*.jpg"),
+        key=lambda path: path.stat().st_mtime,
+        reverse=True,
+    )
+    return candidates[0] if candidates else None
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Send a standalone test alert to the configured Discord webhook."""
+    parser = argparse.ArgumentParser(
+        description="Send a test Discord webhook alert with a snapshot JPEG."
+    )
+    parser.add_argument(
+        "--image",
+        type=Path,
+        default=None,
+        help="Path to a JPEG image (defaults to newest *.jpg in data/snapshots/).",
+    )
+    parser.add_argument(
+        "--description",
+        type=str,
+        default="Test alert from the MechDog",
+        help="Alert description text to include in the Discord message.",
+    )
+    args = parser.parse_args(argv)
+
+    from src.config import load_config
+
+    config = load_config()
+    image_path = _resolve_test_image(args.image, config.snapshots_dir)
+    if image_path is None:
+        print(
+            f"[DISCORD] Geen testafbeelding gevonden in {config.snapshots_dir}. "
+            "Geef --image <pad> mee."
+        )
+        sys.exit(1)
+
+    record = IncidentRecord(
+        trigger_reason="manual_test",
+        change_ratio=0.0,
+        description_nl=args.description,
+        risk_level="laag",
+        report_nl=args.description,
+        latency_seconds=0.0,
+        image_path=str(image_path),
+        discord_status="dry_run",
+    )
+    result = DiscordNotifier(webhook_url=config.discord_webhook_url).send_alert(
+        record,
+        image_path,
+    )
+    print(f"Discord status: {result.status} ({result.detail})")
+    if result.status == "failed":
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
