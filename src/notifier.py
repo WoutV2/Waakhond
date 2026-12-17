@@ -53,26 +53,54 @@ class DiscordNotifier:
     ) -> str:
         """Create the Discord embed payload referencing the attached snapshot file."""
         color = RISK_COLORS.get(record.risk_level, 0xF39C12)
+        title = (
+            "🚨 URGENT Beveiligingsincident (Risico: HOOG)"
+            if record.risk_level == "hoog"
+            else f"Beveiligingsincident (Risico: {record.risk_level.upper()})"
+        )
+        fields: list[dict[str, object]] = [
+            {
+                "name": "Trigger",
+                "value": f"{record.trigger_reason} ({record.change_ratio * 100:.1f}% beeld)",
+                "inline": True,
+            },
+            {
+                "name": "Categorie",
+                "value": record.scene_category,
+                "inline": True,
+            },
+            {
+                "name": "Analysetijd",
+                "value": f"{record.latency_seconds:.2f}s",
+                "inline": True,
+            },
+        ]
+        if record.observed_objects:
+            fields.append(
+                {
+                    "name": "Voorwerpen",
+                    "value": ", ".join(record.observed_objects[:6]),
+                    "inline": True,
+                }
+            )
+        if record.escalated_from is not None:
+            fields.append(
+                {
+                    "name": "Escalatie",
+                    "value": f"{record.escalated_from} → {record.risk_level}",
+                    "inline": True,
+                }
+            )
+
         payload = {
             "username": "MechDog Waakhond",
             "content": f"**Waakhond Melding** — {record.report_nl}",
             "embeds": [
                 {
-                    "title": f"Beveiligingsincident (Risico: {record.risk_level.upper()})",
+                    "title": title,
                     "description": record.report_nl,
                     "color": color,
-                    "fields": [
-                        {
-                            "name": "Trigger",
-                            "value": f"{record.trigger_reason} ({record.change_ratio * 100:.1f}% beeld)",
-                            "inline": True,
-                        },
-                        {
-                            "name": "Analysetijd",
-                            "value": f"{record.latency_seconds:.2f}s",
-                            "inline": True,
-                        },
-                    ],
+                    "fields": fields,
                     "image": {"url": f"attachment://{image_filename}"},
                     "timestamp": record.timestamp.isoformat(),
                 }
