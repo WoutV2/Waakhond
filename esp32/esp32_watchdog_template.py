@@ -13,6 +13,14 @@ import time
 import Hiwonder
 from HW_MechDog import MechDog
 
+print("[BOOT] Starting MechDog firmware")
+
+import Hiwonder_IIC
+print("[BOOT] Hiwonder_IIC imported")
+
+sonar = Hiwonder_IIC.I2CSonar(Hiwonder_IIC.IIC(1))
+print("[BOOT] Sonar initialized")
+
 # Wi-Fi configuration (fill in before flashing to ESP32)
 SSID = "oplus_co_aphltq"
 PASSWORD = "pxgl0485"
@@ -34,12 +42,18 @@ MOVEMENTS: dict[str, tuple[int, int]] = {
 }
 
 
-class ServerState:
-    """Mutable posture and buzzer state tracked by the UDP command loop."""
+# class ServerState:
+#     """Mutable posture and buzzer state tracked by the UDP command loop."""
 
+#     def __init__(self) -> None:
+#         self.is_sitting = False
+#         self.alarm_active = False
+
+class ServerState:
     def __init__(self) -> None:
         self.is_sitting = False
         self.alarm_active = False
+        self.movement_end = None
 
 
 def connect_wifi() -> object:
@@ -151,7 +165,52 @@ def _execute_instant_command(
         state.alarm_active = False
         return "OK:SHUTDOWN", False
 
+    if command == "DISTANCE":
+        distance = sonar.get_distance_cm()
+
+        if distance is None:
+            return "ERROR:NO_DISTANCE", True
+
+        return "OK:DISTANCE:{}".format(distance), True
+
     return None
+
+
+# def execute_command(
+#     command: str,
+#     mechdog: object,
+#     beep: object,
+#     state: ServerState,
+# ) -> tuple[str, bool]:
+#     """Execute one Waakhond UDP command and return `(response_str, keep_running)`."""
+#     print("Executing:", command)
+#     instant_result = _execute_instant_command(command, mechdog, beep, state)
+#     if instant_result is not None:
+#         return instant_result
+
+#     try:
+#         action, duration_text = command.split(":", 1)
+#         duration = float(duration_text)
+#     except (ValueError, AttributeError):
+#         return "ERROR:INVALID_COMMAND", True
+
+#     if action not in MOVEMENTS:
+#         return "ERROR:UNKNOWN_ACTION", True
+
+#     if not 0.1 <= duration <= MAX_DURATION:
+#         return "ERROR:INVALID_DURATION", True
+
+#     if state.is_sitting:
+#         _stand_up(mechdog, state)
+
+#     step_length, turn_angle = MOVEMENTS[action]
+#     try:
+#         mechdog.move(step_length, turn_angle)
+#         time.sleep(duration)
+#     finally:
+#         mechdog.move(0, 0)
+
+#     return "OK:" + action, True
 
 
 def execute_command(
@@ -160,12 +219,25 @@ def execute_command(
     beep: object,
     state: ServerState,
 ) -> tuple[str, bool]:
-    """Execute one Waakhond UDP command and return `(response_str, keep_running)`."""
+    """Execute UDP commands without blocking during movement."""
+
     print("Executing:", command)
-    instant_result = _execute_instant_command(command, mechdog, beep, state)
+
+    # Commands that must interrupt an ongoing movement.
+    if command in (
+        "STOP", "DEFAULT", "STAND", "SIT", "ALARM", "SHUTDOWN"
+    ):
+        state.movement_end = None
+
+    # Handle instant commands.
+    instant_result = _execute_instant_command(
+        command, mechdog, beep, state
+    )
+
     if instant_result is not None:
         return instant_result
 
+    # Parse timed movement command.
     try:
         action, duration_text = command.split(":", 1)
         duration = float(duration_text)
@@ -178,17 +250,42 @@ def execute_command(
     if not 0.1 <= duration <= MAX_DURATION:
         return "ERROR:INVALID_DURATION", True
 
+    # Stand up first if the robot is sitting.
     if state.is_sitting:
         _stand_up(mechdog, state)
 
     step_length, turn_angle = MOVEMENTS[action]
-    try:
-        mechdog.move(step_length, turn_angle)
-        time.sleep(duration)
-    finally:
-        mechdog.move(0, 0)
+
+    # Start movement without waiting for it to finish.
+    mechdog.move(step_length, turn_angle)
+
+    # Remember when movement should stop.
+    state.movement_end = time.ticks_add(
+        time.ticks_ms(),
+        int(duration * 1000)
+    )
 
     return "OK:" + action, True
+
+
+
+def update_movement(
+    mechdog: object,
+    state: ServerState,
+) -> None:
+    """Stop the robot when its movement duration has expired."""
+
+    if state.movement_end is None:
+        return
+
+    if time.ticks_diff(
+        time.ticks_ms(),
+        state.movement_end
+    ) >= 0:
+        mechdog.move(0, 0)
+        state.movement_end = None
+        print("[MOVEMENT] Movement completed")
+
 
 
 def start_udp_server(mechdog: object, wlan: object, beep: object) -> None:
@@ -203,6 +300,9 @@ def start_udp_server(mechdog: object, wlan: object, beep: object) -> None:
         running = True
         while running:
             ensure_wifi_connected(wlan)
+
+            # Check whether the current movement should stop.
+            update_movement(mechdog, state)
 
             try:
                 data, address = sock.recvfrom(128)

@@ -151,89 +151,176 @@ class WatchdogEngine:
         with self._frame_lock:
             self._latest_frame = frame
 
-    def _perform_patrol_step(self) -> PatrolLeg:
-        """Stand up, walk one leg of the forward/backward loop, then stop."""
-        leg = self._patrol_route[self._waypoint_index]
-        self.robot.stand()
-        self.state.set_patrol_info("standing", f"{leg.name} — Lopen op route")
+    # def _perform_patrol_step(self) -> PatrolLeg:
+    #     """Stand up, walk one leg of the forward/backward loop, then stop."""
+    #     leg = self._patrol_route[self._waypoint_index]
+    #     self.robot.stand()
+    #     self.state.set_patrol_info("standing", f"{leg.name} — Lopen op route")
 
-        step_s = min(self.config.patrol_step_seconds, 5.0)
-        print(f"[PATROL] {leg.name} | Beweging: {leg.action} ({step_s:.1f}s)")
-        if leg.action == "forward":
-            status = self.robot.move_forward(step_s)
-        else:
-            status = self.robot.move_backward(step_s)
+    #     step_s = min(self.config.patrol_step_seconds, 5.0)
+    #     print(f"[PATROL] {leg.name} | Beweging: {leg.action} ({step_s:.1f}s)")
+    #     if leg.action == "forward":
+    #         status = self.robot.move_forward(step_s)
+    #     else:
+    #         status = self.robot.move_backward(step_s)
 
-        self.state.set_robot_status(status.status)
-        self.robot.stop()
-        self._waypoint_index = (self._waypoint_index + 1) % len(self._patrol_route)
-        return leg
+    #     self.state.set_robot_status(status.status)
+    #     self.robot.stop()
+    #     self._waypoint_index = (self._waypoint_index + 1) % len(self._patrol_route)
+    #     return leg
 
-    def _wait_watching_window(self) -> None:
-        """Hold still in WATCHING for the configured window unless an alert or stop occurs."""
-        deadline = time.monotonic() + self.config.watch_window_seconds
-        while not self.state.is_stopped():
-            if self.state.get_dog_state() != DogState.WATCHING:
-                return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            self.state.wait_or_stop(min(0.05, remaining))
+    OBSTACLE_CM = 30      # closer than this = something in the way
+    STEP_SECONDS = 0.3    # short steps, so the distance is checked often
+    TURN_SECONDS = 3.0
+
+    _needs_stand = True   # stand up before the next movement
+    _watched = False      # already sat and watched the current obstacle
+
+    def _sit_and_watch(self, label: str) -> bool:
+        """Sit, settle and run motion detection. False if it could not watch."""
+        self._needs_stand = True
+        sit_status = self.robot.sit()
+        self.state.set_robot_status(sit_status.status)
+        if sit_status.status != "acknowledged":
+            print(f"[PATROL] Zit-commando mislukt: {sit_status.detail}")
+            self.detector.reset()
+            self.state.wait_or_stop(0.5)
+            return False
+
+        self.state.set_patrol_info("sitting", f"{label} — Zitten & rondkijken")
+        self.state.set_dog_state(DogState.SETTLING)
+        self.detector.reset()
+        if self.state.wait_or_stop(self.config.settle_seconds):
+            return False
+
+        if self.state.get_dog_state() != DogState.ALERTING:
+            self.state.set_dog_state(DogState.WATCHING)
+            self._wait_watching_window()
+        return True
 
     def _run_patrol_cycle(self) -> None:
-        """Execute one walk -> sit -> settle -> watch cycle."""
+        """Walk until something is close, watch it, then turn away if still blocked."""
         if self.state.get_dog_state() == DogState.ALERTING:
             self.state.wait_or_stop(0.05)
             return
 
-        active_label = "Vaste positie"
-        if not self.config.stationary_only:
-            self.state.set_dog_state(DogState.PATROLLING)
-            self.detector.reset()
-            completed_leg = self._perform_patrol_step()
-            active_label = completed_leg.name
-            if self.state.is_stopped():
-                return
+        if self.config.stationary_only:
+            self._sit_and_watch("Vaste positie")
+            return
 
-        # Sit down and pause briefly so camera shake settles before baseline capture.
-        sit_status = self.robot.sit()
-        self.state.set_robot_status(sit_status.status)
-        if sit_status.status != "acknowledged":
-            print(
-                f"[PATROL] {active_label} | Zit-commando niet bevestigd "
-                f"({sit_status.status}: {sit_status.detail}) -> wacht op herpoging"
-            )
-            self.state.set_patrol_info("standing", f"{active_label} — Zit-commando mislukt")
-            self.detector.reset()
+        self.state.set_dog_state(DogState.PATROLLING)
+        self.detector.reset()
+        if self._needs_stand:
+            self.robot.stand()
+            self._needs_stand = False
+            self.state.set_patrol_info("standing", "Lopen")
+
+        distance = self.robot.read_distance_cm()  # None = sensor error
+        print(f"[PATROL] Afstand tot obstakel: {distance} cm")
+        if self.state.is_stopped():
+            return
+        if distance is None:
+            self.robot.stop()
             self.state.wait_or_stop(0.5)
             return
 
-        self.state.set_patrol_info("sitting", f"{active_label} — Zitten & rondkijken")
-        self.state.set_dog_state(DogState.SETTLING)
-        self.detector.reset()
-        if self.state.wait_or_stop(self.config.settle_seconds):
+        if not 0 < distance < self.OBSTACLE_CM:  # 0 = nothing measured
+            self._watched = False
+            status = self.robot.move_forward(self.STEP_SECONDS)
+        elif not self._watched:
+            self.robot.stop()
+            print(f"[PATROL] Iets op {distance:.0f} cm -> kijken")
+            self._watched = self._sit_and_watch("Obstakel")
             return
+        else:
+            print("[PATROL] Nog steeds geblokkeerd -> omdraaien")
+            status = self.robot.turn_right(self.TURN_SECONDS)
 
-        if self.state.get_dog_state() == DogState.ALERTING:
-            return
-
-        print(
-            f"[PATROL] {active_label} | Zittend in stilstand -> WATCHING "
-            f"({self.config.watch_window_seconds:.1f}s)"
-        )
-        self.state.set_dog_state(DogState.WATCHING)
-        self._wait_watching_window()
+        self.state.set_robot_status(status.status)
+        if status.status != "acknowledged":
+            self.robot.stop()
+            self.state.wait_or_stop(0.5)
 
     def patrol_loop(self) -> None:
-        """Task 1: Walk predefined loop -> sit -> settle -> watch -> repeat continuously."""
-        print("[PATROL] Patrol task started (predefined circular route)")
+        """Task 1: walk forward, watch obstacles, turn around."""
+        print("[PATROL] Patrol task started")
         while not self.state.is_stopped():
             try:
                 self._run_patrol_cycle()
             except Exception as error:
                 print(f"[PATROL] Onverwachte fout in patrouillelus: {error}")
+                try:
+                    self.robot.stop()
+                except Exception as stop_error:
+                    print(f"[PATROL] Stoppen mislukt: {stop_error}")
                 self.state.wait_or_stop(0.2)
         print("[PATROL] Patrol task stopped")
+
+    # def _wait_watching_window(self) -> None:
+    #     """Hold still in WATCHING for the configured window unless an alert or stop occurs."""
+    #     deadline = time.monotonic() + self.config.watch_window_seconds
+    #     while not self.state.is_stopped():
+    #         if self.state.get_dog_state() != DogState.WATCHING:
+    #             return
+    #         remaining = deadline - time.monotonic()
+    #         if remaining <= 0:
+    #             return
+    #         self.state.wait_or_stop(min(0.05, remaining))
+
+    # def _run_patrol_cycle(self) -> None:
+    #     """Execute one walk -> sit -> settle -> watch cycle."""
+    #     if self.state.get_dog_state() == DogState.ALERTING:
+    #         self.state.wait_or_stop(0.05)
+    #         return
+
+    #     active_label = "Vaste positie"
+    #     if not self.config.stationary_only:
+    #         self.state.set_dog_state(DogState.PATROLLING)
+    #         self.detector.reset()
+    #         completed_leg = self._perform_patrol_step()
+    #         active_label = completed_leg.name
+    #         if self.state.is_stopped():
+    #             return
+
+    #     # Sit down and pause briefly so camera shake settles before baseline capture.
+    #     sit_status = self.robot.sit()
+    #     self.state.set_robot_status(sit_status.status)
+    #     if sit_status.status != "acknowledged":
+    #         print(
+    #             f"[PATROL] {active_label} | Zit-commando niet bevestigd "
+    #             f"({sit_status.status}: {sit_status.detail}) -> wacht op herpoging"
+    #         )
+    #         self.state.set_patrol_info("standing", f"{active_label} — Zit-commando mislukt")
+    #         self.detector.reset()
+    #         self.state.wait_or_stop(0.5)
+    #         return
+
+    #     self.state.set_patrol_info("sitting", f"{active_label} — Zitten & rondkijken")
+    #     self.state.set_dog_state(DogState.SETTLING)
+    #     self.detector.reset()
+    #     if self.state.wait_or_stop(self.config.settle_seconds):
+    #         return
+
+    #     if self.state.get_dog_state() == DogState.ALERTING:
+    #         return
+
+    #     print(
+    #         f"[PATROL] {active_label} | Zittend in stilstand -> WATCHING "
+    #         f"({self.config.watch_window_seconds:.1f}s)"
+    #     )
+    #     self.state.set_dog_state(DogState.WATCHING)
+    #     self._wait_watching_window()
+
+    # def patrol_loop(self) -> None:
+    #     """Task 1: Walk predefined loop -> sit -> settle -> watch -> repeat continuously."""
+    #     print("[PATROL] Patrol task started (predefined circular route)")
+    #     while not self.state.is_stopped():
+    #         try:
+    #             self._run_patrol_cycle()
+    #         except Exception as error:
+    #             print(f"[PATROL] Onverwachte fout in patrouillelus: {error}")
+    #             self.state.wait_or_stop(0.2)
+    #     print("[PATROL] Patrol task stopped")
 
     def _enqueue_confirmed_incident(
         self,
