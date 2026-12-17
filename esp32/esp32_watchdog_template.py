@@ -21,8 +21,8 @@ print("[BOOT] Imports done")
 sonar = None  # created in main(), after MechDog()
 
 # Wi-Fi configuration (fill in before flashing to ESP32)
-SSID = "YOUR_WIFI_SSID"
-PASSWORD = "YOUR_WIFI_PASSWORD"
+SSID = "Serhat Arslan my glorious twink"
+PASSWORD = "20060618"
 
 UDP_PORT = 5005
 MAX_DURATION = 2.0
@@ -36,8 +36,9 @@ ALARM_BEEP_DURATION_MS = 100
 MOVEMENTS: dict[str, tuple[int, int]] = {
     "FORWARD": (80, 0),
     "BACKWARD": (-50, 0),
-    "TURN_LEFT": (50, 20),
-    "TURN_RIGHT": (50, -20),
+    # 50 as in the Hiwonder voice example; 20 turned too wide to escape a narrow passage.
+    "TURN_LEFT": (50, 50),
+    "TURN_RIGHT": (50, -50),
 }
 
 

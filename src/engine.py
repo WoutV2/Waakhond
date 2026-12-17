@@ -244,9 +244,9 @@ class WatchdogEngine:
     CLEAR_CM = 40         # room needed to turn; the sonar sees the floor at ~52 cm, so stay below
     NO_ECHO_CM = 500      # sonar returns e.g. 6142 or 6553 when it missed the echo
     STEP_SECONDS = 0.3    # short steps, so the distance is checked often
-    TURN_SECONDS = 2.0    # the ESP32 rejects more than MAX_DURATION (2.0); turns ~22 degrees
+    TURN_SECONDS = 2.0    # the ESP32 rejects more than MAX_DURATION (2.0)
     BACK_SECONDS = 2.0
-    TURNS = 7             # ~150 degrees: fewer is not enough when it approaches at an angle
+    TURNS = 4             # ~180 degrees: TURN_RIGHT (50, -50) measured ~45 degrees per 2 s on the real dog
 
     _needs_stand = True   # stand up before the next movement
     _watched = False      # already sat and watched the current obstacle
