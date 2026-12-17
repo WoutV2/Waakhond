@@ -1,0 +1,181 @@
+"""Local Ollama Gemma 4 Vision Language Model analyzer with Dutch privacy prompt."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+import cv2
+import numpy as np
+import ollama
+from pydantic import BaseModel
+from src.models import VlmObservation
+
+PRIVACY_SYSTEM_PROMPT = (
+    "Je bent de AI-analysemodule van een beveiligingswaakhond (robot). "
+    "Beschrijf in het Nederlands uitsluitend waarneembaar gedrag, houding en voorwerpen "
+    "in de afbeelding (bijvoorbeeld: 'Persoon loopt voorbij met een zwarte rugzak' of "
+    "'Iemand staat stil bij de deur met een doos').\n\n"
+    "STRENGE PRIVACY- EN ETHISCHE REGELS:\n"
+    "- Doe GEEN gezichtsherkenning en noem geen identiteit of naam.\n"
+    "- Vermeld GEEN huidskleur, ras, afkomst of etniciteit.\n"
+    "- Vermeld GEEN geschatte leeftijd of geslacht.\n"
+    "- Houd `description_nl` kort en feitelijk (1 tot 2 zinnen).\n"
+    "- Kies `risk_level` uit exact één van: `laag`, `middel`, `hoog`:\n"
+    "  * `laag`: onschuldige beweging of iemand die rustig voorbijloopt zonder verdachte voorwerpen.\n"
+    "  * `middel`: onbekend persoon blijft stilstaan, kijkt rond of heeft een onduidelijk voorwerp vast.\n"
+    "  * `hoog`: dreigend gedrag of een duidelijk gevaarlijk voorwerp (zoals een mes, wapen of inbraakgereedschap).\n"
+    "- Antwoord uitsluitend als geldig JSON volgens het gevraagde schema."
+)
+
+USER_ANALYSIS_PROMPT = (
+    "Analyseer deze camerabeeld-snapshot van een waargenomen verandering terwijl de "
+    "waakhond stilstond. Beschrijf alleen het gedrag en zichtbare voorwerpen en bepaal het risiconiveau."
+)
+
+
+class VlmAnalysisResult(BaseModel):
+    """Combined structured observation, formatted Dutch report, and fallback flag."""
+
+    observation: VlmObservation
+    report_nl: str
+    used_fallback: bool = False
+    error_detail: str = ""
+
+
+def encode_frame_for_vlm(
+    frame: np.ndarray,
+    max_width: int = 640,
+    jpeg_quality: int = 80,
+) -> bytes:
+    """Downscale a frame to max `max_width` and encode as JPEG bytes for fast VLM inference."""
+    height, width = frame.shape[:2]
+    resized = frame
+    if max_width > 0 and width > max_width:
+        scale = max_width / float(width)
+        new_height = max(1, int(height * scale))
+        resized = cv2.resize(frame, (max_width, new_height), interpolation=cv2.INTER_AREA)
+
+    ok, encoded = cv2.imencode(
+        ".jpg",
+        resized,
+        [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality],
+    )
+    if not ok:
+        raise RuntimeError("Could not JPEG-encode frame for VLM analysis")
+    return encoded.tobytes()
+
+
+def format_dutch_report(observation: VlmObservation, timestamp: datetime) -> str:
+    """Format the VLM observation into the exact assignment Dutch alert template."""
+    local_time = timestamp.astimezone() if timestamp.tzinfo is not None else timestamp
+    hh_mm = local_time.strftime("%H:%M")
+    description = observation.description_nl.strip()
+    sentence = description if description.endswith((".", "!", "?")) else f"{description}."
+
+    return (
+        f"Incident om {hh_mm}. {sentence} "
+        f"Risico: {observation.risk_level}. "
+        "De hond heeft het alarm geactiveerd en wacht op instructies."
+    )
+
+
+def extract_message_content(response: Any) -> str:
+    """Extract raw text content from either a dict-like or object-like Ollama response."""
+    message = (
+        response.get("message")
+        if isinstance(response, dict)
+        else getattr(response, "message", None)
+    )
+    if message is None:
+        return ""
+    content = (
+        message.get("content", "")
+        if isinstance(message, dict)
+        else getattr(message, "content", "")
+    )
+    return "" if content is None else str(content)
+
+
+class VlmAnalyzer:
+    """Runs privacy-compliant scene analysis against local Ollama (Gemma 4)."""
+
+    def __init__(
+        self,
+        model: str = "gemma4:e4b",
+        host: str = "http://127.0.0.1:11434",
+        timeout_seconds: float = 20.0,
+        think: bool = False,
+        client: Any | None = None,
+    ) -> None:
+        self.model = model
+        self.host = host
+        self.timeout_seconds = timeout_seconds
+        self.think = think
+        self._client = (
+            client
+            if client is not None
+            else ollama.Client(host=host, timeout=timeout_seconds)
+        )
+
+    def _call_chat(self, jpeg_bytes: bytes) -> Any:
+        """Invoke Ollama chat with `think` disabled by default, retrying if unsupported."""
+        messages = [
+            {"role": "system", "content": PRIVACY_SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": USER_ANALYSIS_PROMPT,
+                "images": [jpeg_bytes],
+            },
+        ]
+        chat_kwargs: dict[str, Any] = {
+            "model": self.model,
+            "messages": messages,
+            "format": VlmObservation.model_json_schema(),
+            "options": {"temperature": 0.2},
+        }
+        try:
+            return self._client.chat(think=self.think, **chat_kwargs)
+        except Exception as error:
+            if "think" not in str(error).lower():
+                raise
+            # Older Ollama clients/models reject `think=...`; retry once without it.
+            return self._client.chat(**chat_kwargs)
+
+    def _build_fallback_result(
+        self,
+        timestamp: datetime,
+        error: Exception,
+    ) -> VlmAnalysisResult:
+        """Return a safe fallback Dutch report when Ollama inference is unavailable."""
+        print(f"[VLM] Ollama analysis failed ({self.model}): {error}")
+        fallback = VlmObservation(
+            description_nl=(
+                "Onverwachte verandering waargenomen in beeld terwijl de waakhond stilstond "
+                "(automatische VLM-analyse tijdelijk niet beschikbaar)"
+            ),
+            risk_level="middel",
+        )
+        return VlmAnalysisResult(
+            observation=fallback,
+            report_nl=format_dutch_report(fallback, timestamp),
+            used_fallback=True,
+            error_detail=str(error),
+        )
+
+    def analyze_frame(
+        self,
+        frame: np.ndarray,
+        timestamp: datetime,
+    ) -> VlmAnalysisResult:
+        """Send a downscaled snapshot to Gemma 4 and return a safe Dutch report."""
+        try:
+            jpeg_bytes = encode_frame_for_vlm(frame)
+            response = self._call_chat(jpeg_bytes)
+            raw_json = extract_message_content(response)
+            observation = VlmObservation.model_validate_json(raw_json)
+            return VlmAnalysisResult(
+                observation=observation,
+                report_nl=format_dutch_report(observation, timestamp),
+                used_fallback=False,
+            )
+        except Exception as error:
+            return self._build_fallback_result(timestamp, error)
