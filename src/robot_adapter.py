@@ -386,11 +386,12 @@ class AmqpRobotAdapter(BaseRobotAdapter):
         reply = self._send_command("distance")
         if reply.distance_cm is not None:
             return reply.distance_cm
-        print(
-             f"[ROBOT-AMQP] Using safe fallback distance "
-             f"{DEFAULT_SAFE_DISTANCE_CM:.1f} cm ({reply.detail})"
-         )
-        return DEFAULT_SAFE_DISTANCE_CM
+        # print(
+        #      f"[ROBOT-AMQP] Using safe fallback distance "
+        #      f"{DEFAULT_SAFE_DISTANCE_CM:.1f} cm ({reply.detail})"
+        #  )
+        # return DEFAULT_SAFE_DISTANCE_CM
+        return None
 
 
     def close(self) -> None:
