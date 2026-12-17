@@ -7,23 +7,22 @@ Provides UDP command handling for forward/backward patrol movement plus:
 
 Flash onto the ESP32 with SSID/PASSWORD filled in when integrating the real robot.
 """
+print("[BOOT] Starting MechDog firmware")
+
 import network
 import socket
 import time
 import Hiwonder
+import Hiwonder_IIC
 from HW_MechDog import MechDog
 
-print("[BOOT] Starting MechDog firmware")
+print("[BOOT] Imports done")
 
-import Hiwonder_IIC
-print("[BOOT] Hiwonder_IIC imported")
-
-sonar = Hiwonder_IIC.I2CSonar(Hiwonder_IIC.IIC(1))
-print("[BOOT] Sonar initialized")
+sonar = None  # created in main(), after MechDog()
 
 # Wi-Fi configuration (fill in before flashing to ESP32)
-SSID = "oplus_co_aphltq"
-PASSWORD = "pxgl0485"
+SSID = "Serhat Arslan my glorious twink"
+PASSWORD = "20060618"
 
 UDP_PORT = 5005
 MAX_DURATION = 2.0
@@ -166,7 +165,7 @@ def _execute_instant_command(
         return "OK:SHUTDOWN", False
 
     if command == "DISTANCE":
-        distance = sonar.get_distance_cm()
+        distance = sonar.getDistance()
 
         if distance is None:
             return "ERROR:NO_DISTANCE", True
@@ -316,7 +315,14 @@ def start_udp_server(mechdog: object, wlan: object, beep: object) -> None:
                 sock.sendto(b"ERROR:INVALID_COMMAND", address)
                 continue
 
-            response, running = execute_command(command, mechdog, beep, state)
+            try:
+                response, running = execute_command(command, mechdog, beep, state)
+            except Exception as error:
+                # One failing command (e.g. sensor error) must not take the robot offline.
+                print("Command failed:", command, repr(error))
+                mechdog.move(0, 0)
+                state.movement_end = None
+                response = "ERROR:COMMAND_FAILED"
             sock.sendto(response.encode("utf-8"), address)
     finally:
         state.alarm_active = False
@@ -327,8 +333,14 @@ def start_udp_server(mechdog: object, wlan: object, beep: object) -> None:
 
 def main() -> None:
     """Initialize MechDog, buzzer, and Wi-Fi, then run the Waakhond UDP server."""
+    global sonar
+    # Same order as the Hiwonder examples: MechDog first, then I2C sonar, then buzzer.
     mechdog = MechDog()
+    print("[BOOT] MechDog initialized")
+    sonar = Hiwonder_IIC.I2CSonar(Hiwonder_IIC.IIC(1))
+    print("[BOOT] Sonar initialized")
     beep = Hiwonder.Buzzer()
+    print("[BOOT] Buzzer initialized")
     wlan = None
     try:
         mechdog.set_default_pose()

@@ -170,8 +170,12 @@ class WatchdogEngine:
     #     return leg
 
     OBSTACLE_CM = 30      # closer than this = something in the way
+    CLEAR_CM = 40         # room needed to turn; the sonar sees the floor at ~52 cm, so stay below
+    NO_ECHO_CM = 500      # sonar returns e.g. 6142 or 6553 when it missed the echo
     STEP_SECONDS = 0.3    # short steps, so the distance is checked often
-    TURN_SECONDS = 3.0
+    TURN_SECONDS = 2.0    # the ESP32 rejects more than MAX_DURATION (2.0); turns ~22 degrees
+    BACK_SECONDS = 2.0
+    TURNS = 7             # ~150 degrees: fewer is not enough when it approaches at an angle
 
     _needs_stand = True   # stand up before the next movement
     _watched = False      # already sat and watched the current obstacle
@@ -198,6 +202,46 @@ class WatchdogEngine:
             self._wait_watching_window()
         return True
 
+    def _read_distance(self, samples: int = 1) -> float | None:
+        """Closest of `samples` valid sonar readings, or None on a sensor error."""
+        valid: list[float] = []
+        for _ in range(samples + 2):
+            self.state.wait_or_stop(0.1)  # polled faster, the sonar misses echoes
+            distance = self.robot.read_distance_cm()
+            if distance is None:
+                return None
+            if 0 < distance < self.NO_ECHO_CM:
+                valid.append(distance)
+            if len(valid) == samples:
+                break
+        return min(valid, default=self.NO_ECHO_CM)
+
+    def _turn_away(self) -> WatchdogStatus:
+        """Turn away, backing up when needed: the MechDog turns in a forward arc."""
+        turns = backs = 0
+        status = self.robot.stop()
+        while turns < self.TURNS and not self.state.is_stopped():
+            distance = self._read_distance(samples=3)
+            if distance is None:
+                return self.robot.stop()
+            # It cannot see behind itself, so never back up more than twice in a row.
+            if distance < self.CLEAR_CM and backs < 2:
+                print(f"[PATROL] {distance:.0f} cm -> achteruit")
+                backs += 1
+                seconds = self.BACK_SECONDS
+                status = self.robot.move_backward(seconds)
+            else:
+                print(f"[PATROL] {distance:.0f} cm -> draaien ({turns + 1}/{self.TURNS})")
+                turns += 1
+                backs = 0
+                seconds = self.TURN_SECONDS
+                status = self.robot.turn_right(seconds)
+            if status.status != "acknowledged":
+                return status
+            # The ESP32 replies at the start of a movement, so wait until it is finished.
+            self.state.wait_or_stop(seconds)
+        return status
+
     def _run_patrol_cycle(self) -> None:
         """Walk until something is close, watch it, then turn away if still blocked."""
         if self.state.get_dog_state() == DogState.ALERTING:
@@ -215,7 +259,7 @@ class WatchdogEngine:
             self._needs_stand = False
             self.state.set_patrol_info("standing", "Lopen")
 
-        distance = self.robot.read_distance_cm()  # None = sensor error
+        distance = self._read_distance(3 if self._watched else 1)  # None = sensor error
         print(f"[PATROL] Afstand tot obstakel: {distance} cm")
         if self.state.is_stopped():
             return
@@ -224,17 +268,17 @@ class WatchdogEngine:
             self.state.wait_or_stop(0.5)
             return
 
-        if not 0 < distance < self.OBSTACLE_CM:  # 0 = nothing measured
+        if self._watched and distance < self.CLEAR_CM:
+            status = self._turn_away()
             self._watched = False
-            status = self.robot.move_forward(self.STEP_SECONDS)
-        elif not self._watched:
+        elif distance < self.OBSTACLE_CM:
             self.robot.stop()
             print(f"[PATROL] Iets op {distance:.0f} cm -> kijken")
             self._watched = self._sit_and_watch("Obstakel")
             return
         else:
-            print("[PATROL] Nog steeds geblokkeerd -> omdraaien")
-            status = self.robot.turn_right(self.TURN_SECONDS)
+            self._watched = False
+            status = self.robot.move_forward(self.STEP_SECONDS)
 
         self.state.set_robot_status(status.status)
         if status.status != "acknowledged":
@@ -256,16 +300,16 @@ class WatchdogEngine:
                 self.state.wait_or_stop(0.2)
         print("[PATROL] Patrol task stopped")
 
-    # def _wait_watching_window(self) -> None:
-    #     """Hold still in WATCHING for the configured window unless an alert or stop occurs."""
-    #     deadline = time.monotonic() + self.config.watch_window_seconds
-    #     while not self.state.is_stopped():
-    #         if self.state.get_dog_state() != DogState.WATCHING:
-    #             return
-    #         remaining = deadline - time.monotonic()
-    #         if remaining <= 0:
-    #             return
-    #         self.state.wait_or_stop(min(0.05, remaining))
+    def _wait_watching_window(self) -> None:
+        """Hold still in WATCHING for the configured window unless an alert or stop occurs."""
+        deadline = time.monotonic() + self.config.watch_window_seconds
+        while not self.state.is_stopped():
+            if self.state.get_dog_state() != DogState.WATCHING:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self.state.wait_or_stop(min(0.05, remaining))
 
     # def _run_patrol_cycle(self) -> None:
     #     """Execute one walk -> sit -> settle -> watch cycle."""

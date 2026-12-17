@@ -21,8 +21,6 @@ try:
 except ImportError:
     winsound = None
 
-DEFAULT_SAFE_DISTANCE_CM = 100
-
 
 def play_alarm_beep() -> None:
     """Play a short audible beep on Windows for live local demos."""
@@ -92,7 +90,7 @@ class BaseRobotAdapter(ABC):
         """Deactivate the robot's alarm after an incident cooldown."""
 
     @abstractmethod
-    def read_distance_cm(self) -> float:
+    def read_distance_cm(self) -> float | None:
         """Read the front ultrasonic obstacle distance in centimeters."""
 
     @abstractmethod
@@ -205,7 +203,7 @@ class LocalMockRobotAdapter(BaseRobotAdapter):
         print("[ROBOT-MOCK] ALARM CLEARED")
         return self._record_and_ack("clear_alarm", None, "Mock alarm cleared")
 
-    def read_distance_cm(self) -> float:
+    def read_distance_cm(self) -> float | None:
         """Return the next scripted or simulated ultrasonic distance in centimeters."""
         with self._lock:
             if self._distance_sequence:
@@ -381,18 +379,12 @@ class AmqpRobotAdapter(BaseRobotAdapter):
         """Send an alarm clear command over AMQP."""
         return self._send_command("clear_alarm")
 
-    def read_distance_cm(self) -> float:
-        """Query ultrasonic distance over AMQP, falling back safely on error."""
+    def read_distance_cm(self) -> float | None:
+        """Query ultrasonic distance over AMQP; None if the reading failed."""
         reply = self._send_command("distance")
         if reply.distance_cm is not None:
             return reply.distance_cm
-        # print(
-        #      f"[ROBOT-AMQP] Using safe fallback distance "
-        #      f"{DEFAULT_SAFE_DISTANCE_CM:.1f} cm ({reply.detail})"
-        #  )
-        # return DEFAULT_SAFE_DISTANCE_CM
         return None
-
 
     def close(self) -> None:
         """Close any active AMQP broker connection."""
@@ -536,16 +528,13 @@ class UdpRobotAdapter(BaseRobotAdapter):
         """Send an alarm clear command over UDP."""
         return self._send_udp("clear_alarm")
 
-    def read_distance_cm(self) -> float:
-        """Query ultrasonic distance over UDP, falling back safely on error."""
+    def read_distance_cm(self) -> float | None:
+        """Query ultrasonic distance over UDP; None if the reading failed."""
         reply = self._send_udp("distance")
         if reply.distance_cm is not None:
             return reply.distance_cm
-        print(
-            f"[ROBOT-UDP] Using safe fallback distance "
-            f"{DEFAULT_SAFE_DISTANCE_CM:.1f} cm ({reply.detail})"
-        )
-        return DEFAULT_SAFE_DISTANCE_CM
+        print(f"[ROBOT-UDP] Geen afstand gemeten ({reply.detail})")
+        return None
 
     def close(self) -> None:
         """No persistent UDP socket resources to release."""
