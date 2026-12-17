@@ -10,6 +10,7 @@ from src.models import IncidentRecord, VlmObservation
 from src.notifier import DiscordNotifier
 from src.vlm_analyzer import (
     PRIVACY_SYSTEM_PROMPT,
+    USER_ANALYSIS_PROMPT,
     VlmAnalyzer,
     format_dutch_report,
 )
@@ -85,6 +86,13 @@ def test_privacy_prompt_forbids_sensitive_attributes() -> None:
     assert "huidskleur" in prompt_lower
     assert "leeftijd" in prompt_lower
     assert "afkomst" in prompt_lower or "etniciteit" in prompt_lower
+
+
+def test_prompt_guards_against_false_person_reports() -> None:
+    """Verify the prompt forbids reporting a person when only a door is visible."""
+    assert "Een deur, deuropening, schaduw of voorwerp is geen persoon" in PRIVACY_SYSTEM_PROMPT
+    assert "Iemand staat stil bij de deur" not in PRIVACY_SYSTEM_PROMPT
+    assert "gedrag" not in USER_ANALYSIS_PROMPT
 
 
 def test_dutch_report_matches_assignment_template() -> None:

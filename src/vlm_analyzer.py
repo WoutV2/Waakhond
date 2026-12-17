@@ -12,8 +12,7 @@ from src.models import VlmObservation
 PRIVACY_SYSTEM_PROMPT = (
     "Je bent de AI-analysemodule van een beveiligingswaakhond (robot). "
     "Beschrijf in het Nederlands uitsluitend waarneembaar gedrag, houding en voorwerpen "
-    "in de afbeelding (bijvoorbeeld: 'Persoon loopt voorbij met een zwarte rugzak' of "
-    "'Iemand staat stil bij de deur met een doos').\n\n"
+    "in de afbeelding.\n\n"
     "STRENGE PRIVACY- EN ETHISCHE REGELS:\n"
     "- Doe GEEN gezichtsherkenning en noem geen identiteit of naam.\n"
     "- Vermeld GEEN huidskleur, ras, afkomst of etniciteit.\n"
@@ -32,13 +31,16 @@ PRIVACY_SYSTEM_PROMPT = (
     "  * `laag`: onschuldige beweging, lege ruimte/lichtshift, of iemand die rustig voorbijloopt zonder verdachte voorwerpen.\n"
     "  * `middel`: onbekend persoon blijft stilstaan, kijkt naar de camera/deur of heeft een onduidelijk voorwerp vast.\n"
     "  * `hoog`: dreigend gedrag of een duidelijk gevaarlijk voorwerp (zoals een mes, wapen of inbraakgereedschap).\n"
+    "- Meld alleen een persoon als er duidelijk een mens (gezicht, hoofd of lichaam) zichtbaar is. "
+    "Een deur, deuropening, schaduw of voorwerp is geen persoon. Zie je niemand, "
+    "beschrijf dan alleen de omgeving en kies `laag`.\n"
     "- Antwoord uitsluitend als geldig JSON volgens het gevraagde schema."
 )
 
 USER_ANALYSIS_PROMPT = (
-    "Analyseer deze camerabeeld-snapshot van een waargenomen verandering terwijl de "
-    "waakhond stilstond. Beschrijf alleen het gedrag en zichtbare voorwerpen, bepaal of "
-    "het een echt relevant incident is (`is_relevant_incident`), en kies het risiconiveau."
+    "Beschrijf wat er zichtbaar is op deze camerabeeld-snapshot, ook aan de randen van het beeld, "
+    "bepaal of het een echt relevant incident is (`is_relevant_incident`), en bepaal het risiconiveau. "
+    "Er kan een persoon (gedeeltelijk) in beeld zijn, maar vaak is de ruimte leeg."
 )
 
 DUAL_IMAGE_ANALYSIS_PROMPT = (
