@@ -26,7 +26,6 @@ PRIVACY_SYSTEM_PROMPT = (
     "Een deur, deuropening, schaduw of voorwerp is geen persoon. Zie je niemand, "
     "beschrijf dan alleen de omgeving en kies `laag`.\n\n"
     "AANVULLENDE CLASSIFICATIEREGELS:\n"
-    "- Houd `change_summary_nl` kort en feitelijk (1 tot 2 zinnen).\n"
     "- `is_relevant_incident`: zet op `false` als er GEEN persoon, dier of nieuw relevant voorwerp "
     "zichtbaar is (bijvoorbeeld: lege kamer, alleen een deur/deuropening, lichtflikkering, "
     "auto-exposure verschuiving, schaduw, volledig zwart of overbelicht beeld, of alleen statische "
@@ -43,15 +42,6 @@ USER_ANALYSIS_PROMPT = (
     "Beschrijf wat er zichtbaar is op deze camerabeeld-snapshot, ook aan de randen van het beeld, "
     "bepaal of het een echt relevant incident is (`is_relevant_incident`), en bepaal het risiconiveau. "
     "Er kan een persoon (gedeeltelijk) in beeld zijn, maar vaak is de ruimte leeg."
-)
-
-DUAL_IMAGE_ANALYSIS_PROMPT = (
-    "Je krijgt twee beelden uit dezelfde camera terwijl de waakhond stilstond:\n"
-    "- Afbeelding 1 (VOOR): de rustige referentiesituatie.\n"
-    "- Afbeelding 2 (NA): het moment waarop beweging/verandering werd gedetecteerd.\n\n"
-    "Vergelijk VOOR met NA. Beschrijf in `description_nl` en `change_summary_nl` wat er "
-    "daadwerkelijk nieuw is verschenen of veranderd (negeer vaste achtergrondobjecten die al in VOOR stonden). "
-    "Als er alleen licht/belichting is veranderd of de ruimte in NA leeg is, zet `is_relevant_incident` op `false`."
 )
 
 
@@ -137,7 +127,6 @@ class VlmAnalyzer:
         timeout_seconds: float = 20.0,
         think: bool = False,
         keep_alive: str = "15m",
-        send_baseline_image: bool = True,
         client: Any | None = None,
     ) -> None:
         self.model = model
@@ -145,7 +134,6 @@ class VlmAnalyzer:
         self.timeout_seconds = timeout_seconds
         self.think = think
         self.keep_alive = keep_alive
-        self.send_baseline_image = send_baseline_image
         self._client = (
             client
             if client is not None
@@ -190,7 +178,11 @@ class VlmAnalyzer:
             "model": self.model,
             "messages": messages,
             "format": VlmObservation.model_json_schema(),
-            "options": {"temperature": 0.2},
+            "options": {
+                "temperature": 0.2,
+                "num_predict": 384,
+                "repeat_penalty": 1.15,
+            },
         }
         return self._invoke_chat(chat_kwargs)
 
@@ -235,26 +227,11 @@ class VlmAnalyzer:
         self,
         frame: np.ndarray,
         timestamp: datetime,
-        baseline_frame: np.ndarray | None = None,
     ) -> VlmAnalysisResult:
-        """Send downscaled snapshot(s) to Gemma 4 and return a structured Dutch report."""
+        """Send a downscaled snapshot to Gemma 4 and return a structured Dutch report."""
         try:
             current_jpeg = encode_frame_for_vlm(frame)
-            if baseline_frame is not None and self.send_baseline_image:
-                baseline_jpeg = encode_frame_for_vlm(baseline_frame)
-                try:
-                    response = self._call_chat(
-                        [baseline_jpeg, current_jpeg],
-                        DUAL_IMAGE_ANALYSIS_PROMPT,
-                    )
-                except Exception as dual_error:
-                    print(
-                        f"[VLM] Dual-image inference failed ({dual_error}); "
-                        "falling back to single-image prompt"
-                    )
-                    response = self._call_chat([current_jpeg], USER_ANALYSIS_PROMPT)
-            else:
-                response = self._call_chat([current_jpeg], USER_ANALYSIS_PROMPT)
+            response = self._call_chat([current_jpeg], USER_ANALYSIS_PROMPT)
 
             raw_json = extract_message_content(response)
             observation = VlmObservation.model_validate_json(raw_json)
