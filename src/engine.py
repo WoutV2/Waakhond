@@ -21,7 +21,7 @@ from src.models import (
 from src.notifier import DiscordNotifier, NotificationResult
 from src.robot_adapter import BaseRobotAdapter
 from src.state import SharedWatchdogState
-from src.storage import IncidentStorage
+from src.storage import IncidentStorage, take_operator_command
 from src.vlm_analyzer import VlmAnalyzer, format_dutch_report
 
 
@@ -87,6 +87,7 @@ class WatchdogEngine:
                 self.detector.confirm_frames,
                 self.detector.area_threshold,
             )
+            self.config.control_file.unlink(missing_ok=True)  # drop old button presses
             self._threads = [
                 threading.Thread(
                     target=self.patrol_loop,
@@ -101,6 +102,11 @@ class WatchdogEngine:
                 threading.Thread(
                     target=self.analysis_loop,
                     name="analysis-task",
+                    daemon=True,
+                ),
+                threading.Thread(
+                    target=self.operator_loop,
+                    name="operator-task",
                     daemon=True,
                 ),
             ]
@@ -519,6 +525,16 @@ class WatchdogEngine:
             self.detector.reset()
             if not self.state.is_stopped():
                 self.state.set_dog_state(DogState.SETTLING)
+
+    def operator_loop(self) -> None:
+        """Handle dashboard commands at any time, in their own thread."""
+        while not self.state.wait_or_stop(0.2):
+            try:
+                if take_operator_command(self.config.control_file) == "bark":
+                    print("[OPERATOR] Blaf vanaf dashboard")
+                    self.robot.bark()
+            except Exception as error:
+                print(f"[OPERATOR] Commando mislukt: {error}")
 
     def analysis_loop(self) -> None:
         """Task 3: Consume confirmed incidents from the queue and dispatch VLM + alerts."""

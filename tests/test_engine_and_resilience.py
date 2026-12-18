@@ -26,7 +26,7 @@ from src.models import (
 from src.notifier import DiscordNotifier
 from src.robot_adapter import LocalMockRobotAdapter, UdpRobotAdapter
 from src.state import SharedWatchdogState
-from src.storage import IncidentStorage
+from src.storage import IncidentStorage, send_operator_command
 from src.vlm_analyzer import VlmAnalyzer
 
 
@@ -662,3 +662,34 @@ def test_engine_barks_only_on_confirmed_incident(
     actions = [cmd.action for cmd in robot.command_history]
     assert actions.count("bark") == expected_barks
     engine.stop(join_timeout=1.0)
+
+
+def test_engine_handles_bark_operator_command(tmp_path: Path) -> None:
+    """Verify a dashboard bark is executed mid-run and an old one is dropped at start."""
+    config = WatchdogConfig(
+        data_dir=tmp_path,
+        stationary_only=True,
+        watch_window_seconds=5.0,
+        vlm_warmup_on_start=False,
+    )
+    robot = LocalMockRobotAdapter(enable_beep=False, simulate_delay=False)
+    engine, _ = create_test_engine(config, robot=robot)
+
+    def barks() -> int:
+        return [cmd.action for cmd in list(robot.command_history)].count("bark")
+
+    send_operator_command(config.control_file, "bark")  # pressed before start
+    engine.start()
+    try:
+        time.sleep(0.5)
+        assert barks() == 0
+
+        send_operator_command(config.control_file, "bark")
+        deadline = time.monotonic() + 2.0
+        while barks() == 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        assert barks() == 1
+        assert not config.control_file.exists()
+    finally:
+        engine.stop(join_timeout=1.0)

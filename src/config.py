@@ -135,6 +135,11 @@ class WatchdogConfig(BaseModel):
         return self.data_dir / "stop.flag"
 
     @property
+    def control_file(self) -> Path:
+        """One pending operator command from the dashboard, such as `bark`."""
+        return self.data_dir / "control.json"
+
+    @property
     def log_file(self) -> Path:
         """Console output of a watchdog_app.py that was started from the dashboard."""
         return self.data_dir / "watchdog.log"
