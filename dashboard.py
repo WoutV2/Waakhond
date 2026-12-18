@@ -92,7 +92,7 @@ def render_controls(config) -> None:
                     st.rerun()
 
         if right.button(
-            "🐕 Blaf",
+            "Blaf",
             disabled=not running,
             help="Werkt alleen als de waakhond draait.",
             use_container_width=True,
