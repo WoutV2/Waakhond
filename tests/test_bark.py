@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import socket
+import time
 from pathlib import Path
 import pytest
 from pydantic import ValidationError
 import src.robot_adapter as robot_adapter
 from src.config import WAAKHOND_DIR, WatchdogConfig
 from src.models import WatchdogCommand
+from tools import bark_test
 
 
 def test_bark_takes_no_duration() -> None:
@@ -91,3 +93,18 @@ def test_udp_adapter_sends_bark(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert robot.bark().status == "acknowledged"
     assert sent == [b"BARK"]
+
+
+def test_bark_tool_waits_for_the_mock_sound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify tools/bark_test.py uses the mock by default and waits for playback."""
+    finished: list[Path] = []
+
+    def slow_playback(path: Path) -> None:
+        time.sleep(0.1)
+        finished.append(path)
+
+    monkeypatch.setattr(robot_adapter, "play_bark_sound", slow_playback)
+    monkeypatch.setenv("ROBOT_BACKEND", "udp")
+
+    assert bark_test.main([]) == 0
+    assert len(finished) == 1
