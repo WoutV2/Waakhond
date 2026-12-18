@@ -252,6 +252,7 @@ class WatchdogEngine:
 
     STOP_SECONDS = 0.5  # wait after a stop command to let the robot settle before moving again
     _straight_line_stop = 0
+    STRAIGHT_STEPS_UNTIL_PAUSE = 30  # after this many straight steps, pause to sit and watch
 
     CIRCLE_STRAIGHT_STEPS = 0     # straight steps between two arcs; 0 = tightest circle
     CIRCLE_STRAIGHT_SECONDS = 1.0  # length of one straight step (max 2.0)
@@ -395,7 +396,7 @@ class WatchdogEngine:
                     return
             else:
                 status = self.robot.move_forward(self.STEP_SECONDS)
-                if self._straight_line_stop > 30:
+                if self._straight_line_stop > self.STRAIGHT_STEPS_UNTIL_PAUSE: 
                     self._sit_and_watch("pauze in patrouille")
                     self._straight_line_stop = 0
                 else:
