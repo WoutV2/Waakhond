@@ -60,7 +60,6 @@ class WatchdogConfig(BaseModel):
     vlm_timeout_seconds: float = Field(default=20.0, gt=0.0)
     vlm_keep_alive: str = "15m"
     vlm_warmup_on_start: bool = True
-    vlm_send_baseline_image: bool = True
 
     # Robot / Mock settings
     robot_backend: str = "mock"
@@ -86,21 +85,13 @@ class WatchdogConfig(BaseModel):
     motion_area_threshold: float = Field(default=0.025, gt=0.0, le=1.0)
     motion_pixel_diff_threshold: int = Field(default=25, ge=1, le=255)
     motion_confirm_frames: int = Field(default=3, ge=1)
-    motion_min_contour_area_ratio: float = Field(default=0.01, ge=0.0, le=1.0)
-    motion_baseline_alpha: float = Field(default=0.02, ge=0.0, le=1.0)
-    motion_stability_frames: int = Field(default=3, ge=1)
-    motion_stability_threshold: float = Field(default=0.015, ge=0.0, le=1.0)
-    motion_max_lighting_jump: float = Field(default=40.0, ge=1.0, le=255.0)
-    motion_roi: str = ""
     obstacle_distance_cm: float = Field(default=30.0, ge=0.0)
     capture_delay_seconds: float = Field(default=2.0, ge=0.0)
     alert_cooldown_seconds: float = Field(default=15.0, ge=0.0)
-    incident_dedup_window_seconds: float = Field(default=30.0, ge=0.0)
     alarm_min_risk: RiskLevel = "middel"
     discord_min_risk: RiskLevel = "middel"
     stationary_only: bool = False
     patrol_mode: str = "straight"  # straight | circle (circle is not built yet)
-    annotate_snapshots: bool = True
 
     # Data paths
     data_dir: Path = Field(default_factory=default_data_dir)
@@ -136,11 +127,6 @@ class WatchdogConfig(BaseModel):
         return self.data_dir / "watchdog.log"
 
     @property
-    def control_file(self) -> Path:
-        """JSON file used to pass operator commands from dashboard to engine."""
-        return self.data_dir / "control.json"
-
-    @property
     def command_queue(self) -> str:
         """AMQP queue name for outgoing Waakhond robot commands."""
         return f"waakhond.{self.robot_id}.commands"
@@ -166,7 +152,6 @@ def load_config(
         "vlm_timeout_seconds": _env_float("VLM_TIMEOUT_SECONDS", 20.0),
         "vlm_keep_alive": _env_str("VLM_KEEP_ALIVE", "15m"),
         "vlm_warmup_on_start": _env_bool("VLM_WARMUP_ON_START", True),
-        "vlm_send_baseline_image": _env_bool("VLM_SEND_BASELINE_IMAGE", True),
         "robot_backend": _env_str("ROBOT_BACKEND", "mock").lower(),
         "robot_id": _env_str("ROBOT_ID", "01"),
         "amqp_url": _env_str("AMQP_URL", "amqp://guest:guest@127.0.0.1:5672/%2F"),
@@ -186,21 +171,13 @@ def load_config(
         "motion_area_threshold": _env_float("MOTION_AREA_THRESHOLD", 0.025),
         "motion_pixel_diff_threshold": _env_int("MOTION_PIXEL_DIFF_THRESHOLD", 25),
         "motion_confirm_frames": _env_int("MOTION_CONFIRM_FRAMES", 3),
-        "motion_min_contour_area_ratio": _env_float("MOTION_MIN_CONTOUR_AREA_RATIO", 0.01),
-        "motion_baseline_alpha": _env_float("MOTION_BASELINE_ALPHA", 0.02),
-        "motion_stability_frames": _env_int("MOTION_STABILITY_FRAMES", 3),
-        "motion_stability_threshold": _env_float("MOTION_STABILITY_THRESHOLD", 0.015),
-        "motion_max_lighting_jump": _env_float("MOTION_MAX_LIGHTING_JUMP", 40.0),
-        "motion_roi": _env_str("MOTION_ROI", ""),
         "obstacle_distance_cm": _env_float("OBSTACLE_DISTANCE_CM", 30.0),
         "capture_delay_seconds": _env_float("CAPTURE_DELAY_SECONDS", 2.0),
         "alert_cooldown_seconds": _env_float("ALERT_COOLDOWN_SECONDS", 15.0),
-        "incident_dedup_window_seconds": _env_float("INCIDENT_DEDUP_WINDOW_SECONDS", 30.0),
         "alarm_min_risk": _env_str("ALARM_MIN_RISK", "middel").lower(),
         "discord_min_risk": _env_str("DISCORD_MIN_RISK", "middel").lower(),
         "stationary_only": _env_bool("STATIONARY_ONLY", False),
         "patrol_mode": _env_str("PATROL_MODE", "straight").lower(),
-        "annotate_snapshots": _env_bool("ANNOTATE_SNAPSHOTS", True),
     }
 
     if overrides:
