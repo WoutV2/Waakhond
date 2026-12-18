@@ -26,7 +26,7 @@ from src.models import (
 from src.notifier import DiscordNotifier
 from src.robot_adapter import LocalMockRobotAdapter, UdpRobotAdapter
 from src.state import SharedWatchdogState
-from src.storage import IncidentStorage
+from src.storage import IncidentStorage, send_operator_command
 from src.vlm_analyzer import VlmAnalyzer
 
 
@@ -616,6 +616,84 @@ def test_engine_populates_bounding_boxes_only_during_watching(tmp_path: Path) ->
     engine._handle_camera_frame(motion)
     assert engine.get_latest_bounding_boxes() == []
     engine.stop(join_timeout=1.0)
+
+
+RELEVANT_PAYLOAD = (
+    '{"description_nl": "Persoon staat bij de deur.", "risk_level": "hoog", '
+    '"is_relevant_incident": true, "scene_category": "persoon"}'
+)
+
+
+@pytest.mark.parametrize(
+    ("payload", "bark_on_incident", "expected_barks"),
+    [
+        (RELEVANT_PAYLOAD, True, 1),
+        (RELEVANT_PAYLOAD, False, 0),
+        (RELEVANT_PAYLOAD.replace("true", "false"), True, 0),  # unconfirmed trigger
+        ("geen json", True, 0),  # VLM failure -> fallback observation
+    ],
+)
+def test_engine_barks_only_on_confirmed_incident(
+    tmp_path: Path,
+    payload: str,
+    bark_on_incident: bool,
+    expected_barks: int,
+) -> None:
+    """Verify bark follows a VLM-confirmed incident and nothing else."""
+    config = WatchdogConfig(
+        data_dir=tmp_path,
+        capture_delay_seconds=0.0,
+        alert_cooldown_seconds=0.02,
+        vlm_warmup_on_start=False,
+        bark_on_incident=bark_on_incident,
+    )
+    robot = LocalMockRobotAdapter(enable_beep=False, simulate_delay=False)
+    engine, _ = create_test_engine(config, robot=robot, vlm_payloads=[payload])
+    engine.state.set_patrol_info("sitting", "Test")
+    engine.state.set_dog_state(DogState.ANALYZING)
+
+    engine._process_incident(
+        PendingIncident(
+            frame=make_test_frame(bright_box=True),
+            event=MotionDetectionEvent(change_ratio=0.12, consecutive_frames=3),
+        )
+    )
+
+    actions = [cmd.action for cmd in robot.command_history]
+    assert actions.count("bark") == expected_barks
+    engine.stop(join_timeout=1.0)
+
+
+def test_engine_handles_bark_operator_command(tmp_path: Path) -> None:
+    """Verify a dashboard bark is executed mid-run and an old one is dropped at start."""
+    config = WatchdogConfig(
+        data_dir=tmp_path,
+        stationary_only=True,
+        watch_window_seconds=5.0,
+        vlm_warmup_on_start=False,
+        bark_on_incident=False,
+    )
+    robot = LocalMockRobotAdapter(enable_beep=False, simulate_delay=False)
+    engine, _ = create_test_engine(config, robot=robot)
+
+    def barks() -> int:
+        return [cmd.action for cmd in list(robot.command_history)].count("bark")
+
+    send_operator_command(config.control_file, "bark")  # pressed before start
+    engine.start()
+    try:
+        time.sleep(0.5)
+        assert barks() == 0
+
+        send_operator_command(config.control_file, "bark")
+        deadline = time.monotonic() + 2.0
+        while barks() == 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+        assert barks() == 1
+        assert not config.control_file.exists()
+    finally:
+        engine.stop(join_timeout=1.0)
 
 
 def _load_esp32_firmware(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:

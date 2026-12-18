@@ -90,6 +90,8 @@ class MockRobotHandler:
         if command.action == "clear_alarm":
             self.alarm_active = False
             return "Mock alarm cleared", None
+        if command.action == "bark":
+            return "Mock bark complete", None
         if command.action == "sit":
             return "Mock sit complete", None
         if command.action == "stand":

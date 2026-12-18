@@ -73,6 +73,9 @@ class WatchdogConfig(BaseModel):
     mock_mode: str = "ok"
     mock_enable_beep: bool = True
 
+    # Bark
+    bark_on_incident: bool = True
+
     # Camera & Discord
     camera_source: str = "0"
     camera_rotate: Literal[0, 90, 180, 270] = 180  # only applied to http streams (the dog camera)
@@ -123,6 +126,11 @@ class WatchdogConfig(BaseModel):
         return self.data_dir / "stop.flag"
 
     @property
+    def control_file(self) -> Path:
+        """One pending operator command from the dashboard, such as `bark`."""
+        return self.data_dir / "control.json"
+
+    @property
     def log_file(self) -> Path:
         """Console output of a watchdog_app.py that was started from the dashboard."""
         return self.data_dir / "watchdog.log"
@@ -163,6 +171,7 @@ def load_config(
         "command_max_age_seconds": _env_int("COMMAND_MAX_AGE_SECONDS", 10),
         "mock_mode": _env_str("MOCK_MODE", "ok").lower(),
         "mock_enable_beep": _env_bool("MOCK_ENABLE_BEEP", True),
+        "bark_on_incident": _env_bool("BARK_ON_INCIDENT", True),
         "camera_source": _env_str("CAMERA_SOURCE", "0"),
         "camera_rotate": _env_int("CAMERA_ROTATE", 180),
         "discord_webhook_url": _env_str("DISCORD_WEBHOOK_URL", ""),

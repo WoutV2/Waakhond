@@ -1,6 +1,7 @@
 """JSONL incident persistence and JPEG snapshot storage for Waakhond."""
 from __future__ import annotations
 
+import json
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -75,3 +76,25 @@ class IncidentStorage:
         if limit is not None and limit >= 0:
             return records[:limit]
         return records
+
+
+def send_operator_command(control_file: Path, command: str) -> None:
+    """Leave an operator command for the running engine (a newer one replaces it)."""
+    control_file.parent.mkdir(parents=True, exist_ok=True)
+    temp_file = control_file.with_suffix(".tmp")
+    temp_file.write_text(json.dumps({"command": command}), encoding="utf-8")
+    temp_file.replace(control_file)
+
+
+def take_operator_command(control_file: Path) -> str | None:
+    """Return and remove the pending operator command, or None if there is none."""
+    try:
+        payload = json.loads(control_file.read_text(encoding="utf-8"))
+        control_file.unlink()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as error:
+        print(f"[STORAGE] Kon operatorcommando niet lezen: {error}")
+        control_file.unlink(missing_ok=True)
+        return None
+    return payload.get("command") if isinstance(payload, dict) else None

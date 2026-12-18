@@ -14,8 +14,8 @@ print("[BOOT] Imports done")
 
 sonar = None
 
-SSID = "oplus_co_aphltq"
-PASSWORD = "pxgl0485"
+SSID = "Serhat Arslan my glorious twink"
+PASSWORD = "20060618"
 
 UDP_PORT = 5005
 MAX_DURATION = 2.0
@@ -26,6 +26,10 @@ SIT_TRANSFORM_MS = 500
 ALARM_BEEP_FREQ_HZ = 800
 ALARM_BEEP_DURATION_MS = 100
 ALARM_PULSE_INTERVAL_MS = 600
+
+BARK_WOOF_TONES_HZ = (600, 450, 300)  # falling pitch
+BARK_TONE_MS = 60
+BARK_PAUSE_MS = 120
 
 MOVEMENTS = {
     "FORWARD": (80, 0),
@@ -133,6 +137,23 @@ def _pulse_alarm_buzzer(beep):
         print("Buzzer error:", repr(error))
 
 
+def _bark(beep):
+    """Bark once: two buzzer woofs."""
+    if beep is None:
+        return
+    # TODO: check on the dog whether playTone(..., True) waits for the tone to end.
+    # The sleep keeps the tones apart if it does not; if it does, total stays < 1 s.
+    try:
+        for woof in range(2):
+            if woof:
+                time.sleep(BARK_PAUSE_MS / 1000.0)
+            for frequency in BARK_WOOF_TONES_HZ:
+                beep.playTone(frequency, BARK_TONE_MS, True)
+                time.sleep(BARK_TONE_MS / 1000.0)
+    except Exception as error:
+        print("Buzzer error:", repr(error))
+
+
 def _clear_alarm_state(state):
     state.alarm_active = False
     state.alarm_next_ms = None
@@ -166,6 +187,10 @@ def _execute_instant_command(command, mechdog, beep, state):
     if command == "CLEAR_ALARM":
         _clear_alarm_state(state)
         return "OK:CLEAR_ALARM", True
+
+    if command == "BARK":
+        _bark(beep)
+        return "OK:BARK", True
 
     if command == "SHUTDOWN":
         mechdog.move(0, 0)

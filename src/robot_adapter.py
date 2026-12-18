@@ -32,6 +32,18 @@ def play_alarm_beep() -> None:
         print(f"[ROBOT-MOCK] Alarm beep unavailable: {error}")
 
 
+def play_bark_beep() -> None:
+    """Play two short falling beeps like the dog's buzzer bark. Never raises."""
+    if winsound is None:
+        print("[ROBOT-MOCK] Woef woef! (geluid alleen op Windows)")
+        return
+    try:
+        winsound.Beep(600, 150)
+        winsound.Beep(350, 150)
+    except (RuntimeError, OSError) as error:
+        print(f"[ROBOT-MOCK] Bark beep unavailable: {error}")
+
+
 def declare_amqp_queues(
     channel: BlockingChannel,
     command_queue: str,
@@ -90,6 +102,10 @@ class BaseRobotAdapter(ABC):
         """Deactivate the robot's alarm after an incident cooldown."""
 
     @abstractmethod
+    def bark(self) -> WatchdogStatus:
+        """Have the robot bark once."""
+
+    @abstractmethod
     def read_distance_cm(self) -> float | None:
         """Read the front ultrasonic obstacle distance in centimeters."""
 
@@ -111,6 +127,7 @@ class LocalMockRobotAdapter(BaseRobotAdapter):
         self.robot_id = robot_id
         self.enable_beep = enable_beep
         self.simulate_delay = simulate_delay
+        self.bark_thread: threading.Thread | None = None
         self._distance_sequence = distance_sequence
         self._distance_index = 0
         self._lock = threading.Lock()
@@ -202,6 +219,18 @@ class LocalMockRobotAdapter(BaseRobotAdapter):
             self.alarm_active = False
         print("[ROBOT-MOCK] ALARM CLEARED")
         return self._record_and_ack("clear_alarm", None, "Mock alarm cleared")
+
+    def bark(self) -> WatchdogStatus:
+        """Simulate a bark, playing the sound in the background."""
+        print("[ROBOT-MOCK] BARK (woef!)")
+        if self.enable_beep:
+            self.bark_thread = threading.Thread(
+                target=play_bark_beep,
+                name="mock-bark",
+                daemon=True,
+            )
+            self.bark_thread.start()
+        return self._record_and_ack("bark", None, "Mock bark")
 
     def read_distance_cm(self) -> float | None:
         """Return the next scripted or simulated ultrasonic distance in centimeters."""
@@ -379,6 +408,10 @@ class AmqpRobotAdapter(BaseRobotAdapter):
         """Send an alarm clear command over AMQP."""
         return self._send_command("clear_alarm")
 
+    def bark(self) -> WatchdogStatus:
+        """Send a bark command over AMQP."""
+        return self._send_command("bark")
+
     def read_distance_cm(self) -> float | None:
         """Query ultrasonic distance over AMQP; None if the reading failed."""
         reply = self._send_command("distance")
@@ -527,6 +560,10 @@ class UdpRobotAdapter(BaseRobotAdapter):
     def clear_alarm(self) -> WatchdogStatus:
         """Send an alarm clear command over UDP."""
         return self._send_udp("clear_alarm")
+
+    def bark(self) -> WatchdogStatus:
+        """Send a bark command over UDP."""
+        return self._send_udp("bark")
 
     def read_distance_cm(self) -> float | None:
         """Query ultrasonic distance over UDP; None if the reading failed."""

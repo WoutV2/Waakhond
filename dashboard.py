@@ -18,7 +18,7 @@ from src.models import (
     RuntimeSnapshot,
 )
 from src.state import read_runtime_state
-from src.storage import IncidentStorage
+from src.storage import IncidentStorage, send_operator_command
 
 RISK_OPTIONS: list[RiskLevel] = ["laag", "middel", "hoog"]
 
@@ -88,6 +88,15 @@ def render_controls(config) -> None:
                     st.error("Starten mislukt, zie de log hieronder.")
                 else:
                     st.rerun()
+
+        if right.button(
+            "Blaf",
+            disabled=not running,
+            help="Werkt alleen als de waakhond draait.",
+            use_container_width=True,
+        ):
+            send_operator_command(config.control_file, "bark")
+            st.toast("Blaf verstuurd")
 
         log_text = read_log_tail(config)
         if log_text:
