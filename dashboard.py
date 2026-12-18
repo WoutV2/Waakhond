@@ -40,7 +40,7 @@ RISK_BADGES: dict[str, str] = {
 PATROL_LABELS: dict[str, str] = {
     "straight": "Rechtdoor lopen + draaien bij muur",
     "stationary": "Stilstaan en kijken (geen patrouille)",
-    "circle": "Cirkel (nog niet beschikbaar)",
+    "circle": "Cirkel patrouille",
 }
 
 
@@ -81,9 +81,7 @@ def render_controls(config) -> None:
                 st.rerun()
         else:
             right.info("Gestopt")
-            if patrol == "circle":
-                right.button("▶ Start", disabled=True, use_container_width=True)
-            elif right.button("▶ Start", type="primary", use_container_width=True):
+            if right.button("▶ Start", type="primary", use_container_width=True):
                 with st.spinner("Starten..."):
                     started = start_watchdog(config, patrol, preview, backend)
                 if not started:
