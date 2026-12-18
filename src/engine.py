@@ -248,6 +248,8 @@ class WatchdogEngine:
     BACK_SECONDS = 2.0
     TURNS = 4             # ~180 degrees: TURN_RIGHT (50, -50) measured ~45 degrees per 2 s on the real dog
 
+    STOP_SECONDS = 0.5  # wait after a stop command to let the robot settle before moving again
+
     CIRCLE_STRAIGHT_STEPS = 0     # straight steps between two arcs; 0 = tightest circle
     CIRCLE_STRAIGHT_SECONDS = 1.0  # length of one straight step (max 2.0)
     CIRCLE_TURNS_PER_LAP = 8      # 8 x TURN_SECONDS (2 s, ~45 deg) = ~360 deg; 0 = never pause
@@ -333,6 +335,7 @@ class WatchdogEngine:
             self._circle_phase += 1
             seconds = self.CIRCLE_STRAIGHT_SECONDS
             status = self.robot.move_forward(seconds)
+            self.state.wait_or_stop(seconds)
         else:
             self._circle_phase = 0
             self._lap_turns += 1
@@ -348,7 +351,7 @@ class WatchdogEngine:
     def _run_patrol_cycle(self) -> None:
         """Walk until something is close, watch it, then turn away if still blocked."""
         if self.state.get_dog_state() in (DogState.ANALYZING, DogState.ALERTING):
-            self.state.wait_or_stop(0.05)
+            self.state.wait_or_stop(self.STOP_SECONDS)
             return
 
         if self.config.stationary_only:
@@ -389,11 +392,12 @@ class WatchdogEngine:
                     return
             else:
                 status = self.robot.move_forward(self.STEP_SECONDS)
+                self.state.wait_or_stop(self.STOP_SECONDS)
 
         self.state.set_robot_status(status.status)
         if status.status != "acknowledged":
             self.robot.stop()
-            self.state.wait_or_stop(0.5)
+            self.state.wait_or_stop(self.STOP_SECONDS)
 
     def patrol_loop(self) -> None:
         """Task 1: walk forward, watch obstacles, turn around."""
