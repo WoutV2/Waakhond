@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Literal
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field
 from src.models import RiskLevel
@@ -75,6 +76,7 @@ class WatchdogConfig(BaseModel):
 
     # Camera & Discord
     camera_source: str = "0"
+    camera_rotate: Literal[0, 90, 180, 270] = 180  # only applied to http streams (the dog camera)
     discord_webhook_url: str = ""
 
     # Patrol & stationary detection tuning
@@ -176,6 +178,7 @@ def load_config(
         "mock_mode": _env_str("MOCK_MODE", "ok").lower(),
         "mock_enable_beep": _env_bool("MOCK_ENABLE_BEEP", True),
         "camera_source": _env_str("CAMERA_SOURCE", "0"),
+        "camera_rotate": _env_int("CAMERA_ROTATE", 180),
         "discord_webhook_url": _env_str("DISCORD_WEBHOOK_URL", ""),
         "patrol_step_seconds": _env_float("PATROL_STEP_SECONDS", 1.5),
         "settle_seconds": _env_float("SETTLE_SECONDS", 0.8),
