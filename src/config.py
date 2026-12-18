@@ -86,10 +86,10 @@ class WatchdogConfig(BaseModel):
     motion_pixel_diff_threshold: int = Field(default=25, ge=1, le=255)
     motion_confirm_frames: int = Field(default=3, ge=1)
     obstacle_distance_cm: float = Field(default=30.0, ge=0.0)
-    capture_delay_seconds: float = Field(default=2.0, ge=0.0)
+    capture_delay_seconds: float = Field(default=0.0, ge=0.0)
     alert_cooldown_seconds: float = Field(default=15.0, ge=0.0)
-    alarm_min_risk: RiskLevel = "middel"
-    discord_min_risk: RiskLevel = "middel"
+    alarm_min_risk: RiskLevel = "laag"
+    discord_min_risk: RiskLevel = "laag"
     stationary_only: bool = False
     patrol_mode: str = "straight"  # straight | circle (circle is not built yet)
 
@@ -172,10 +172,10 @@ def load_config(
         "motion_pixel_diff_threshold": _env_int("MOTION_PIXEL_DIFF_THRESHOLD", 25),
         "motion_confirm_frames": _env_int("MOTION_CONFIRM_FRAMES", 3),
         "obstacle_distance_cm": _env_float("OBSTACLE_DISTANCE_CM", 30.0),
-        "capture_delay_seconds": _env_float("CAPTURE_DELAY_SECONDS", 2.0),
+        "capture_delay_seconds": _env_float("CAPTURE_DELAY_SECONDS", 0.0),
         "alert_cooldown_seconds": _env_float("ALERT_COOLDOWN_SECONDS", 15.0),
-        "alarm_min_risk": _env_str("ALARM_MIN_RISK", "middel").lower(),
-        "discord_min_risk": _env_str("DISCORD_MIN_RISK", "middel").lower(),
+        "alarm_min_risk": _env_str("ALARM_MIN_RISK", "laag").lower(),
+        "discord_min_risk": _env_str("DISCORD_MIN_RISK", "laag").lower(),
         "stationary_only": _env_bool("STATIONARY_ONLY", False),
         "patrol_mode": _env_str("PATROL_MODE", "straight").lower(),
     }
