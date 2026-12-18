@@ -67,7 +67,7 @@ docker compose up -d
 ## Hoe teamgenoten hierop kunnen inhaken
 
 - **Fysieke MechDog & ESP32**: flash [esp32_watchdog_template.py](esp32/esp32_watchdog_template.py) met Wi-Fi gegevens, vul `ROBOT_IP` in `.env` in en run met `--backend udp`.
-- **ESP32-S3 Camera**: zet `CAMERA_SOURCE=http://<esp32-cam-ip>:81/stream` in `.env` (of geef `--camera http://...` mee).
+- **ESP32-S3 Camera**: zet `CAMERA_SOURCE=http://<esp32-cam-ip>:81/stream` in `.env` (of geef `--camera http://...` mee). Het beeld wordt dan automatisch 180° gedraaid; pas dat aan met `CAMERA_ROTATE` (0, 90, 180 of 270).
 - **Nieuwe trigger- of alertlogica**: alle modules zitten geïsoleerd in `src/` (`detector.py`, `vlm_analyzer.py`, `notifier.py`, `robot_adapter.py`).
 
 ---

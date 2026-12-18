@@ -53,14 +53,6 @@ SceneCategory = Literal[
     "lege_ruimte",
     "onduidelijk",
 ]
-IncidentStatus = Literal["open", "acknowledged", "false_alarm", "resolved"]
-BoxOverlayMode = Literal["none", "preview", "confirming", "analyzing", "alert"]
-OperatorAction = Literal[
-    "acknowledge",
-    "mark_false_alarm",
-    "resume_patrol",
-    "clear_alarm",
-]
 
 RISK_RANK: dict[RiskLevel, int] = {
     "laag": 1,
@@ -80,15 +72,6 @@ class BoundingBox(BaseModel):
     y: int = Field(ge=0)
     w: int = Field(ge=1)
     h: int = Field(ge=1)
-
-
-class OperatorCommand(BaseModel):
-    """Operator instruction sent from the dashboard to the running engine."""
-
-    command_id: str = Field(default_factory=new_id)
-    action: OperatorAction
-    incident_id: str | None = None
-    created_at: datetime = Field(default_factory=utc_now)
 
 
 class WatchdogCommand(BaseModel):
@@ -124,12 +107,11 @@ class WatchdogStatus(BaseModel):
 class VlmObservation(BaseModel):
     """Structured privacy-safe Dutch observation returned by the VLM."""
 
-    description_nl: str = Field(min_length=1)
+    description_nl: str = Field(min_length=1, max_length=220)
     risk_level: RiskLevel
     is_relevant_incident: bool = True
     scene_category: SceneCategory = "onduidelijk"
     observed_objects: list[str] = Field(default_factory=list)
-    change_summary_nl: str = ""
 
 
 class MotionDetectionEvent(BaseModel):
@@ -140,7 +122,6 @@ class MotionDetectionEvent(BaseModel):
     consecutive_frames: int = Field(ge=1)
     trigger_reason: str = "stationary_motion"
     bounding_boxes: list[BoundingBox] = Field(default_factory=list)
-    frame_sharpness: float = Field(default=0.0, ge=0.0)
 
 
 class IncidentRecord(BaseModel):
@@ -162,12 +143,6 @@ class IncidentRecord(BaseModel):
     scene_category: SceneCategory = "onduidelijk"
     observed_objects: list[str] = Field(default_factory=list)
     alarm_activated: bool = True
-    status: IncidentStatus = "open"
-    baseline_image_path: str | None = None
-    escalated_from: RiskLevel | None = None
-    suppressed_duplicates: int = Field(default=0, ge=0)
-    bounding_boxes: list[BoundingBox] = Field(default_factory=list)
-    annotated_image_path: str | None = None
 
 
 class RuntimeSnapshot(BaseModel):
@@ -183,16 +158,12 @@ class RuntimeSnapshot(BaseModel):
     confirmed_triggers: int = 0
     motion_checks_skipped: int = 0
     false_alarms_filtered: int = 0
-    duplicates_suppressed: int = 0
     consecutive_hits: int = 0
     confirm_frames_required: int = 3
     motion_threshold: float = 0.025
     alarm_active: bool = False
     last_vlm_summary: str = ""
     last_vlm_risk: RiskLevel | None = None
-    active_incident_id: str | None = None
-    active_incident_risk: RiskLevel | None = None
-    awaiting_operator: bool = False
     last_change_ratio: float = 0.0
     last_distance_cm: float | None = None
     last_incident_id: str | None = None

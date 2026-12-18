@@ -13,22 +13,20 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
-from src.camera import CameraStream, SyntheticCamera
+from src.camera import CameraStream, SyntheticCamera, create_camera
 from src.config import WatchdogConfig
 from src.detector import StationaryMotionDetector
 from src.engine import PendingIncident, WatchdogEngine
 from src.models import (
-    BoundingBox,
     DogState,
     IncidentRecord,
     MotionDetectionEvent,
-    OperatorCommand,
     WatchdogStatus,
 )
 from src.notifier import DiscordNotifier
 from src.robot_adapter import LocalMockRobotAdapter, UdpRobotAdapter
 from src.state import SharedWatchdogState
-from src.storage import IncidentStorage, OperatorControlChannel
+from src.storage import IncidentStorage
 from src.vlm_analyzer import VlmAnalyzer
 
 
@@ -143,7 +141,6 @@ def create_test_engine(
         notifier=DiscordNotifier(webhook_url=""),
         storage=IncidentStorage(config.incidents_file, config.snapshots_dir),
         state=SharedWatchdogState(state_file=config.state_file),
-        control_channel=OperatorControlChannel(config.control_file),
     )
     return engine, fake_vlm_client
 
@@ -268,6 +265,25 @@ def test_engine_waits_capture_delay_and_uses_fresh_frame(tmp_path: Path) -> None
     engine.stop(join_timeout=1.0)
 
 
+def test_only_http_camera_is_rotated(tmp_path: Path) -> None:
+    """The dog camera (http stream) is turned by CAMERA_ROTATE; a webcam never is."""
+    frame = np.zeros((2, 3, 3), dtype=np.uint8)
+    frame[0, 0] = 255  # top-left pixel
+    capture = SimpleNamespace(isOpened=lambda: True, read=lambda: (True, frame), release=lambda: None)
+
+    def camera_for(source: str, rotate: int) -> CameraStream:
+        camera = create_camera(
+            WatchdogConfig(data_dir=tmp_path, camera_source=source, camera_rotate=rotate)
+        )
+        camera._capture_factory = lambda _source: capture
+        return camera
+
+    upside_down = camera_for("http://10.0.0.2:81/stream", 180).read_frame()
+    assert upside_down[1, 2].tolist() == [255, 255, 255]
+    assert camera_for("http://10.0.0.2:81/stream", 90).read_frame().shape == (3, 2, 3)
+    assert camera_for("0", 180).read_frame()[0, 0].tolist() == [255, 255, 255]
+
+
 def test_camera_stream_auto_reconnects_after_dropped_frame(
     noop_sleep: Callable[[float], None],
 ) -> None:
@@ -353,7 +369,7 @@ def test_esp32_script_survives_sensor_error(monkeypatch: pytest.MonkeyPatch) -> 
     }
     for name, attributes in fakes.items():
         monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attributes))
-    script = Path(__file__).parents[1] / "esp32" / "esp32_watchdog_template.py"
+    script = Path(__file__).parents[1] / "esp32" / "main.py"
     firmware = runpy.run_path(str(script))
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
@@ -505,7 +521,6 @@ def test_vlm_false_alarm_is_filtered_without_buzzer_or_storage(tmp_path: Path) -
     pending = PendingIncident(
         frame=make_test_frame(bright_box=True),
         event=MotionDetectionEvent(change_ratio=0.12, consecutive_frames=3),
-        baseline_frame=make_test_frame(bright_box=False),
     )
     engine._process_incident(pending)
 
@@ -522,7 +537,6 @@ def test_risk_gating_logs_laag_quietly_and_alarms_on_middel_hoog(tmp_path: Path)
         data_dir=tmp_path,
         capture_delay_seconds=0.0,
         alert_cooldown_seconds=0.02,
-        incident_dedup_window_seconds=30.0,
         alarm_min_risk="middel",
         discord_min_risk="middel",
         vlm_warmup_on_start=False,
@@ -545,154 +559,31 @@ def test_risk_gating_logs_laag_quietly_and_alarms_on_middel_hoog(tmp_path: Path)
         PendingIncident(
             frame=make_test_frame(bright_box=True),
             event=MotionDetectionEvent(change_ratio=0.10, consecutive_frames=3),
-            baseline_frame=make_test_frame(bright_box=False),
         )
     )
     incidents = engine.storage.load_incidents()
     assert len(incidents) == 1
     assert incidents[0].alarm_activated is False
     assert incidents[0].discord_status == "skipped"
-    assert incidents[0].baseline_image_path is not None
-    assert Path(incidents[0].baseline_image_path).exists()
     assert "alarm" not in [cmd.action for cmd in robot.command_history]
 
-    # 2. Follow-up `middel` risk escalates above `laag` and triggers alarm!
+    # 2. Follow-up `middel` risk triggers alarm.
     engine.state.set_dog_state(DogState.ANALYZING)
     engine._process_incident(
         PendingIncident(
             frame=make_test_frame(bright_box=True),
             event=MotionDetectionEvent(change_ratio=0.15, consecutive_frames=3),
-            baseline_frame=make_test_frame(bright_box=False),
         )
     )
     incidents = engine.storage.load_incidents()
     assert len(incidents) == 2
     assert incidents[0].alarm_activated is True
-    assert incidents[0].escalated_from == "laag"
     assert "alarm" in [cmd.action for cmd in robot.command_history]
     engine.stop(join_timeout=1.0)
 
 
-def test_deduplication_suppresses_repeat_and_escalates_on_higher_risk(tmp_path: Path) -> None:
-    """Verify repeated `middel` incidents suppress duplicates, while `hoog` escalates."""
-    config = WatchdogConfig(
-        data_dir=tmp_path,
-        capture_delay_seconds=0.0,
-        alert_cooldown_seconds=0.02,
-        incident_dedup_window_seconds=30.0,
-        vlm_warmup_on_start=False,
-        mock_enable_beep=False,
-    )
-    robot = LocalMockRobotAdapter(enable_beep=False, simulate_delay=False)
-    engine, _ = create_test_engine(
-        config,
-        robot=robot,
-        vlm_payloads=[
-            '{"description_nl": "Persoon staat in deuropening.", "risk_level": "middel", "is_relevant_incident": true}',
-            '{"description_nl": "Zelfde persoon staat nog steeds in deuropening.", "risk_level": "middel", "is_relevant_incident": true}',
-            '{"description_nl": "Persoon heeft nu een breekijzer vast.", "risk_level": "hoog", "is_relevant_incident": true}',
-        ],
-    )
-    engine.state.set_patrol_info("sitting", "Test")
-
-    for _ in range(3):
-        engine.state.set_dog_state(DogState.ANALYZING)
-        engine._process_incident(
-            PendingIncident(
-                frame=make_test_frame(bright_box=True),
-                event=MotionDetectionEvent(change_ratio=0.18, consecutive_frames=3),
-            )
-        )
-
-    incidents = engine.storage.load_incidents()
-    assert len(incidents) == 2
-    assert incidents[0].risk_level == "hoog"
-    assert incidents[0].escalated_from == "middel"
-    assert incidents[1].suppressed_duplicates == 1
-    assert engine.state.snapshot().duplicates_suppressed == 1
-    assert [cmd.action for cmd in robot.command_history].count("alarm") == 2
-    engine.stop(join_timeout=1.0)
-
-
-def test_best_frame_picker_prefers_sharp_active_frame_over_empty_or_blurry(
-    tmp_path: Path,
-) -> None:
-    """Verify `_observe_and_select_snapshot` selects sharp active frame over empty frame."""
-    config = WatchdogConfig(
-        data_dir=tmp_path,
-        capture_delay_seconds=0.35,
-        motion_area_threshold=0.025,
-        vlm_warmup_on_start=False,
-        mock_enable_beep=False,
-    )
-    engine, _ = create_test_engine(config)
-    calm = make_test_frame(bright_box=False)
-    engine.detector.set_baseline(calm)
-
-    # Trigger frame has sharp bright box with crisp edges.
-    sharp_active = make_test_frame(bright_box=True)
-    cv2.line(sharp_active, (40, 30), (120, 90), (20, 20, 20), 2)
-
-    # Later frame in buffer has person gone (empty room) — must NOT overwrite sharp_active!
-    engine._set_latest_frame(calm)
-
-    pending = PendingIncident(
-        frame=sharp_active,
-        event=MotionDetectionEvent(change_ratio=0.25, consecutive_frames=3),
-    )
-    selected = engine._observe_and_select_snapshot(pending)
-    assert selected is not None
-    chosen_frame, chosen_ratio, _ = selected
-    assert chosen_ratio >= 0.025
-    assert float(chosen_frame.mean()) > float(calm.mean())
-    engine.stop(join_timeout=1.0)
-
-
-def test_operator_control_channel_exits_cooldown_and_updates_status(tmp_path: Path) -> None:
-    """Verify dashboard OperatorCommand wakes alert cooldown early and updates JSONL."""
-    config = WatchdogConfig(
-        data_dir=tmp_path,
-        capture_delay_seconds=0.0,
-        alert_cooldown_seconds=5.0,
-        vlm_warmup_on_start=False,
-        mock_enable_beep=False,
-    )
-    engine, _ = create_test_engine(config)
-    engine.state.set_patrol_info("sitting", "Test")
-    engine.state.set_dog_state(DogState.ANALYZING)
-
-    def send_ack_soon() -> None:
-        time.sleep(0.15)
-        incidents = engine.storage.load_incidents()
-        target_id = incidents[0].incident_id if incidents else None
-        engine.control_channel.send_command(
-            OperatorCommand(action="mark_false_alarm", incident_id=target_id)
-        )
-
-    helper = __import__("threading").Thread(target=send_ack_soon, daemon=True)
-    helper.start()
-
-    started = time.monotonic()
-    engine._process_incident(
-        PendingIncident(
-            frame=make_test_frame(bright_box=True),
-            event=MotionDetectionEvent(change_ratio=0.2, consecutive_frames=3),
-        )
-    )
-    elapsed = time.monotonic() - started
-    helper.join(timeout=1.0)
-
-    assert elapsed < 2.0
-    loaded = engine.storage.load_incidents()
-    assert len(loaded) == 1
-    assert loaded[0].status == "false_alarm"
-    engine.stop(join_timeout=1.0)
-
-
-def test_engine_keeps_baseline_and_live_boxes_during_analyzing_and_alerting(
-    tmp_path: Path,
-) -> None:
-    """Verify ANALYZING and ALERTING keep baseline locked and emit live boxes without reset."""
+def test_engine_populates_bounding_boxes_only_during_watching(tmp_path: Path) -> None:
+    """Verify simple bounding boxes appear during WATCHING and clear in PATROLLING/ANALYZING."""
     config = WatchdogConfig(
         data_dir=tmp_path,
         motion_confirm_frames=2,
@@ -705,114 +596,269 @@ def test_engine_keeps_baseline_and_live_boxes_during_analyzing_and_alerting(
     calm = make_test_frame(bright_box=False)
     motion = make_test_frame(bright_box=True)
 
-    # Lock baseline and trigger transition into ANALYZING.
     engine._handle_camera_frame(calm)
+    assert engine.get_latest_bounding_boxes() == []
+
     engine._handle_camera_frame(motion)
+    watching_boxes = engine.get_latest_bounding_boxes()
+    assert len(watching_boxes) >= 1
+
+    # Confirming the second frame transitions to ANALYZING.
     engine._handle_camera_frame(motion)
     assert engine.state.get_dog_state() == DogState.ANALYZING
-    assert engine.detector.has_locked_baseline() is True
 
-    # During ANALYZING, detector must NOT reset and must keep producing live boxes.
+    # Subsequent frames in ANALYZING or PATROLLING clear live boxes.
     engine._handle_camera_frame(motion)
-    boxes_analyzing, mode_analyzing = engine.get_latest_overlay_state()
-    assert engine.detector.has_locked_baseline() is True
-    assert len(boxes_analyzing) >= 1
-    assert mode_analyzing == "analyzing"
-    assert engine.state.snapshot().motion_checks_skipped == 0
+    assert engine.get_latest_bounding_boxes() == []
 
-    # During ALERTING, detector must still keep baseline locked and emit "alert" mode.
-    engine.state.set_dog_state(DogState.ALERTING)
-    engine._handle_camera_frame(motion)
-    boxes_alert, mode_alert = engine.get_latest_overlay_state()
-    assert engine.detector.has_locked_baseline() is True
-    assert len(boxes_alert) >= 1
-    assert mode_alert == "alert"
-    assert engine.state.snapshot().motion_checks_skipped == 0
-    engine.stop(join_timeout=1.0)
-
-
-def test_engine_patrolling_emits_preview_boxes_without_triggering(tmp_path: Path) -> None:
-    """Verify PATROLLING/SETTLING emit visual preview boxes while keeping zero alerts/VLM calls."""
-    config = WatchdogConfig(
-        data_dir=tmp_path,
-        motion_confirm_frames=2,
-        mock_enable_beep=False,
-    )
-    engine, fake_vlm_client = create_test_engine(config, confirm_frames=2)
-    engine.state.set_patrol_info("standing", "Vooruit (1/2)")
+    engine.state.set_patrol_info("standing", "Lopen")
     engine.state.set_dog_state(DogState.PATROLLING)
-
-    calm = make_test_frame(bright_box=False)
-    for _ in range(8):
-        engine._handle_camera_frame(calm)
-
-    motion = make_test_frame(bright_box=True)
     engine._handle_camera_frame(motion)
-    boxes, mode = engine.get_latest_overlay_state()
-    snap = engine.state.snapshot()
-
-    assert len(boxes) >= 1
-    assert mode == "preview"
-    assert snap.motion_checks_skipped == 9
-    assert snap.confirmed_triggers == 0
-    assert fake_vlm_client.call_count == 0
+    assert engine.get_latest_bounding_boxes() == []
     engine.stop(join_timeout=1.0)
 
 
-def test_incident_saves_clean_and_annotated_snapshots_and_sends_clean_to_vlm(
-    tmp_path: Path,
+def _load_esp32_firmware(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
+    """Load esp32/main.py with stubbed hardware modules for offline testing."""
+    fakes = {
+        "network": {},
+        "Hiwonder": {},
+        "HW_MechDog": {"MechDog": None},
+        "Hiwonder_IIC": {},
+    }
+    for name, attributes in fakes.items():
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attributes))
+    script = Path(__file__).parents[1] / "esp32" / "main.py"
+    return runpy.run_path(str(script))
+
+
+def _reserve_udp_port() -> int:
+    """Return an unused localhost UDP port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+def test_esp32_alarm_pulses_buzzer_until_cleared(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify clean frame goes to VLM & image_path while annotated_image_path holds boxes."""
+    """Verify ALARM pulses buzzer repeatedly until CLEAR_ALARM stops it."""
+
+    class FakeSonar:
+        def getDistance(self) -> int:
+            return 80
+
+    class FakeBuzzer:
+        def __init__(self) -> None:
+            self.tones: list[tuple[int, int, bool]] = []
+
+        def playTone(self, freq: int, duration_ms: int, block: bool = True) -> None:
+            self.tones.append((freq, duration_ms, block))
+
+    firmware = _load_esp32_firmware(monkeypatch)
+    port = _reserve_udp_port()
+    fake_buzzer = FakeBuzzer()
+    firmware["start_udp_server"].__globals__.update(
+        UDP_PORT=port,
+        sonar=FakeSonar(),
+        ALARM_PULSE_INTERVAL_MS=50,
+    )
+    server = threading.Thread(
+        target=firmware["start_udp_server"],
+        args=(
+            SimpleNamespace(move=lambda *args: None),
+            SimpleNamespace(isconnected=lambda: True),
+            fake_buzzer,
+        ),
+        daemon=True,
+    )
+    server.start()
+    time.sleep(0.2)
+
+    robot = UdpRobotAdapter("01", "127.0.0.1", port, timeout_seconds=1.0)
+    try:
+        assert robot.activate_alarm().status == "acknowledged"
+        time.sleep(0.25)
+        assert robot.clear_alarm().status == "acknowledged"
+        tones_at_clear = len(fake_buzzer.tones)
+        time.sleep(0.15)
+    finally:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.sendto(b"SHUTDOWN", ("127.0.0.1", port))
+        server.join(timeout=2.0)
+
+    assert not server.is_alive()
+    assert tones_at_clear >= 3
+    assert len(fake_buzzer.tones) == tones_at_clear
+
+
+def test_esp32_stops_and_rebinds_socket_after_wifi_reconnect(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Wi-Fi drop halts movement and rebinds UDP socket on recovery."""
+
+    class FakeWlan:
+        def __init__(self) -> None:
+            self._checks = 0
+            self._connected = True
+
+        def active(self, _state: bool | None = None) -> bool:
+            return True
+
+        def isconnected(self) -> bool:
+            self._checks += 1
+            # Simulate a transient drop on check #3 right after a movement starts.
+            if self._checks == 3:
+                self._connected = False
+            return self._connected
+
+        def connect(self, _ssid: str, _password: str) -> None:
+            self._connected = True
+
+        def ifconfig(self) -> tuple[str, str, str, str]:
+            return ("127.0.0.1", "255.255.255.0", "127.0.0.1", "127.0.0.1")
+
+    class FakeMechDog:
+        def __init__(self) -> None:
+            self.moves: list[tuple[int, int]] = []
+
+        def move(self, step: int, turn: int) -> None:
+            self.moves.append((step, turn))
+
+        def set_default_pose(self) -> None:
+            return None
+
+    class FakeSonar:
+        def getDistance(self) -> int:
+            return 42
+
+    firmware = _load_esp32_firmware(monkeypatch)
+    port = _reserve_udp_port()
+    fake_mechdog = FakeMechDog()
+    fake_wlan = FakeWlan()
+    firmware["start_udp_server"].__globals__.update(
+        UDP_PORT=port,
+        sonar=FakeSonar(),
+    )
+    server = threading.Thread(
+        target=firmware["start_udp_server"],
+        args=(fake_mechdog, fake_wlan, None),
+        daemon=True,
+    )
+    server.start()
+    time.sleep(0.2)
+
+    robot = UdpRobotAdapter("01", "127.0.0.1", port, timeout_seconds=2.0)
+    try:
+        assert robot.move_forward(1.0).status == "acknowledged"
+        time.sleep(0.7)
+        assert (0, 0) in fake_mechdog.moves
+        assert robot.read_distance_cm() == 42.0
+    finally:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+            client.sendto(b"SHUTDOWN", ("127.0.0.1", port))
+        server.join(timeout=2.0)
+
+    assert not server.is_alive()
+
+
+def test_engine_latency_includes_capture_delay_and_discord_upload(tmp_path: Path) -> None:
+    """Verify stored latency_seconds measures end-to-end from detection through Discord."""
     config = WatchdogConfig(
         data_dir=tmp_path,
-        capture_delay_seconds=0.0,
-        alert_cooldown_seconds=0.02,
+        capture_delay_seconds=0.12,
+        alert_cooldown_seconds=0.01,
         vlm_warmup_on_start=False,
         mock_enable_beep=False,
-        annotate_snapshots=True,
     )
-    engine, fake_vlm_client = create_test_engine(config)
+    robot = LocalMockRobotAdapter(enable_beep=False, simulate_delay=False)
+    fake_vlm_client = FakeVlmClient(
+        payloads=[
+            '{"description_nl": "Persoon met rugzak.", "risk_level": "laag", '
+            '"is_relevant_incident": true, "scene_category": "persoon"}'
+        ]
+    )
+
+    def slow_post(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        time.sleep(0.12)
+        return SimpleNamespace(status_code=204)
+
+    engine = WatchdogEngine(
+        config=config,
+        camera=SyntheticCamera(),
+        robot=robot,
+        detector=StationaryMotionDetector(confirm_frames=2),
+        vlm_analyzer=VlmAnalyzer(client=fake_vlm_client),
+        notifier=DiscordNotifier(
+            webhook_url="https://discord.example/webhook",
+            post_func=slow_post,
+        ),
+        storage=IncidentStorage(config.incidents_file, config.snapshots_dir),
+        state=SharedWatchdogState(state_file=config.state_file),
+    )
     engine.state.set_patrol_info("sitting", "Test")
     engine.state.set_dog_state(DogState.ANALYZING)
 
-    raw_frame = make_test_frame(bright_box=True)
-    baseline_frame = make_test_frame(bright_box=False)
-    boxes = [BoundingBox(x=30, y=20, w=100, h=80)]
-
     pending = PendingIncident(
-        frame=raw_frame,
-        event=MotionDetectionEvent(
-            change_ratio=0.35,
-            consecutive_frames=3,
-            bounding_boxes=boxes,
-        ),
-        baseline_frame=baseline_frame,
-        bounding_boxes=boxes,
+        frame=make_test_frame(bright_box=True),
+        event=MotionDetectionEvent(change_ratio=0.15, consecutive_frames=3),
     )
     engine._process_incident(pending)
 
-    incidents = engine.storage.load_incidents()
-    assert len(incidents) == 1
-    record = incidents[0]
-    assert record.annotated_image_path is not None
-    assert Path(record.image_path).exists()
-    assert Path(record.annotated_image_path).exists()
+    saved = engine.storage.load_incidents()
+    assert len(saved) == 1
+    assert saved[0].discord_status == "sent"
+    assert saved[0].latency_seconds >= 0.2
+    engine.stop(join_timeout=1.0)
 
-    clean_saved = cv2.imread(record.image_path)
-    annotated_saved = cv2.imread(record.annotated_image_path)
-    assert clean_saved is not None and annotated_saved is not None
-    assert not np.array_equal(clean_saved, annotated_saved)
 
-    # Verify VLM received the un-annotated current frame (last image in dual-image call).
-    assert len(fake_vlm_client.received_images) == 1
-    assert len(fake_vlm_client.received_images[0]) == 2
-    vlm_sent_bytes = fake_vlm_client.received_images[0][-1]
-    vlm_decoded = cv2.imdecode(np.frombuffer(vlm_sent_bytes, np.uint8), cv2.IMREAD_COLOR)
-    assert vlm_decoded is not None
-    diff_vs_clean = float(np.mean(np.abs(vlm_decoded.astype(np.int16) - clean_saved.astype(np.int16))))
-    diff_vs_annotated = float(
-        np.mean(np.abs(vlm_decoded.astype(np.int16) - annotated_saved.astype(np.int16)))
+def test_default_config_alerts_on_relevant_laag_incident(tmp_path: Path) -> None:
+    """Verify default WatchdogConfig alerts & sends Discord on relevant `laag`, filters irrelevant."""
+    config = WatchdogConfig(
+        data_dir=tmp_path,
+        alert_cooldown_seconds=0.01,
+        vlm_warmup_on_start=False,
+        mock_enable_beep=False,
     )
-    assert diff_vs_clean < diff_vs_annotated
-    assert diff_vs_clean < 2.0
+    assert config.capture_delay_seconds == 0.0
+    assert config.alarm_min_risk == "laag"
+    assert config.discord_min_risk == "laag"
+
+    robot = LocalMockRobotAdapter(enable_beep=False, simulate_delay=False)
+    engine, _ = create_test_engine(
+        config,
+        robot=robot,
+        vlm_payloads=[
+            '{"description_nl": "Lichtverschuiving.", "risk_level": "laag", '
+            '"is_relevant_incident": false, "scene_category": "licht_of_schaduw"}',
+            '{"description_nl": "Persoon met zwarte rugzak staat in de gang.", '
+            '"risk_level": "laag", "is_relevant_incident": true, "scene_category": "persoon"}',
+        ],
+    )
+    engine.state.set_patrol_info("sitting", "Test")
+
+    # 1. Irrelevant frame is filtered out even though risk threshold is laag.
+    engine.state.set_dog_state(DogState.ANALYZING)
+    engine._process_incident(
+        PendingIncident(
+            frame=make_test_frame(bright_box=True),
+            event=MotionDetectionEvent(change_ratio=0.10, consecutive_frames=3),
+        )
+    )
+    assert engine.storage.load_incidents() == []
+    assert engine.state.snapshot().false_alarms_filtered == 1
+
+    # 2. Relevant `laag` incident activates alarm and proceeds to Discord (dry_run).
+    engine.state.set_dog_state(DogState.ANALYZING)
+    engine._process_incident(
+        PendingIncident(
+            frame=make_test_frame(bright_box=True),
+            event=MotionDetectionEvent(change_ratio=0.15, consecutive_frames=3),
+        )
+    )
+    saved = engine.storage.load_incidents()
+    assert len(saved) == 1
+    assert saved[0].alarm_activated is True
+    assert saved[0].discord_status == "dry_run"
+    assert "alarm" in [cmd.action for cmd in robot.command_history]
     engine.stop(join_timeout=1.0)

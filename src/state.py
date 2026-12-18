@@ -174,15 +174,6 @@ class SharedWatchdogState:
         self.persist_state()
         return total
 
-    def increment_duplicates_suppressed(self) -> int:
-        """Increment count of repeat triggers suppressed during an ongoing incident."""
-        with self._lock:
-            self._snapshot.duplicates_suppressed += 1
-            self._snapshot.updated_at = utc_now()
-            total = self._snapshot.duplicates_suppressed
-        self.persist_state()
-        return total
-
     def set_alarm_active(self, active: bool) -> None:
         """Record whether the robot buzzer/light alarm is currently active."""
         changed = False
@@ -199,20 +190,6 @@ class SharedWatchdogState:
         with self._lock:
             self._snapshot.last_vlm_summary = summary
             self._snapshot.last_vlm_risk = risk
-            self._snapshot.updated_at = utc_now()
-        self.persist_state()
-
-    def set_active_incident(
-        self,
-        incident_id: str | None,
-        risk: RiskLevel | None,
-        awaiting_operator: bool,
-    ) -> None:
-        """Update the active incident waiting on operator acknowledgment or cooldown."""
-        with self._lock:
-            self._snapshot.active_incident_id = incident_id
-            self._snapshot.active_incident_risk = risk
-            self._snapshot.awaiting_operator = awaiting_operator
             self._snapshot.updated_at = utc_now()
         self.persist_state()
 

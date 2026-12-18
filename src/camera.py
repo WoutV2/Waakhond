@@ -11,6 +11,12 @@ import cv2
 import numpy as np
 from src.config import WatchdogConfig
 
+CLOCKWISE_ROTATIONS = {
+    90: cv2.ROTATE_90_CLOCKWISE,
+    180: cv2.ROTATE_180,
+    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+}
+
 
 class VideoCaptureLike(Protocol):
     """Minimal capture interface satisfied by `cv2.VideoCapture` and test doubles."""
@@ -95,8 +101,10 @@ class CameraStream(BaseCamera):
         capture_factory: Callable[[int | str], VideoCaptureLike] = open_cv2_capture,
         reconnect_delays: tuple[float, ...] = (1.0, 2.0, 5.0),
         sleep_func: Callable[[float], None] = time.sleep,
+        rotate: int = 0,
     ) -> None:
         self.source = parse_camera_source(source)
+        self._rotation = CLOCKWISE_ROTATIONS.get(rotate)
         self._capture_factory = capture_factory
         self._reconnect_delays = reconnect_delays or (1.0,)
         self._sleep_func = sleep_func
@@ -160,7 +168,7 @@ class CameraStream(BaseCamera):
 
             self._backoff_index = 0
             self._status = "connected"
-            return frame
+            return frame if self._rotation is None else cv2.rotate(frame, self._rotation)
 
     def is_connected(self) -> bool:
         """Return True when the underlying OpenCV stream is actively delivering frames."""
@@ -256,4 +264,6 @@ def create_camera(config: WatchdogConfig) -> BaseCamera:
     """Create either a SyntheticCamera or an OpenCV CameraStream from config."""
     if config.camera_source.strip().lower() == "synthetic":
         return SyntheticCamera()
-    return CameraStream(source=config.camera_source)
+    source = config.camera_source.strip()
+    rotate = config.camera_rotate if source.lower().startswith("http") else 0
+    return CameraStream(source=source, rotate=rotate)

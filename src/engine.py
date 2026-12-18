@@ -5,33 +5,23 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Literal
 import numpy as np
 from src.camera import BaseCamera
 from src.config import WatchdogConfig
-from src.detector import (
-    PreviewMotionTracker,
-    StationaryMotionDetector,
-    compute_frame_sharpness,
-    draw_incident_boxes,
-)
+from src.detector import StationaryMotionDetector
 from src.models import (
     RISK_RANK,
     BoundingBox,
-    BoxOverlayMode,
     DogState,
     IncidentRecord,
-    IncidentStatus,
     MotionDetectionEvent,
-    RiskLevel,
     new_id,
     utc_now,
 )
 from src.notifier import DiscordNotifier, NotificationResult
 from src.robot_adapter import BaseRobotAdapter
 from src.state import SharedWatchdogState
-from src.storage import IncidentStorage, OperatorControlChannel
+from src.storage import IncidentStorage
 from src.vlm_analyzer import VlmAnalyzer, format_dutch_report
 
 
@@ -41,23 +31,7 @@ class PendingIncident:
 
     frame: np.ndarray
     event: MotionDetectionEvent
-    baseline_frame: np.ndarray | None = None
-    bounding_boxes: list[BoundingBox] = field(default_factory=list)
-
-
-@dataclass(frozen=True)
-class PatrolLeg:
-    """One segment of the predefined continuous patrol loop."""
-
-    name: str
-    action: Literal["forward", "backward"]
-
-
-# 2-leg alternating patrol loop (walks forward 1 step, sits/watches, walks backward, repeats).
-DEFAULT_PATROL_ROUTE: tuple[PatrolLeg, ...] = (
-    PatrolLeg(name="Vooruit (1/2)", action="forward"),
-    PatrolLeg(name="Achteruit (2/2)", action="backward"),
-)
+    detected_monotonic: float = field(default_factory=time.monotonic)
 
 
 class WatchdogEngine:
@@ -73,7 +47,6 @@ class WatchdogEngine:
         notifier: DiscordNotifier,
         storage: IncidentStorage,
         state: SharedWatchdogState | None = None,
-        control_channel: OperatorControlChannel | None = None,
     ) -> None:
         self.config = config
         self.camera = camera
@@ -87,30 +60,13 @@ class WatchdogEngine:
             if state is not None
             else SharedWatchdogState(state_file=config.state_file)
         )
-        self.control_channel = (
-            control_channel
-            if control_channel is not None
-            else OperatorControlChannel(config.control_file)
-        )
 
         self._incident_queue: queue.Queue[PendingIncident] = queue.Queue(maxsize=4)
         self._lifecycle_lock = threading.Lock()
         self._frame_lock = threading.Lock()
         self._latest_frame: np.ndarray | None = None
         self._latest_boxes: list[BoundingBox] = []
-        self._latest_overlay_mode: BoxOverlayMode = "none"
-        self._box_hold_seconds: float = 0.45
-        self._last_nonempty_boxes: list[BoundingBox] = []
-        self._last_nonempty_mode: BoxOverlayMode = "none"
-        self._last_boxes_at: float = 0.0
-        self._preview_tracker = PreviewMotionTracker(
-            roi=detector.roi,
-            min_contour_area_ratio=detector.min_contour_area_ratio,
-        )
         self._threads: list[threading.Thread] = []
-        self._patrol_route: tuple[PatrolLeg, ...] = DEFAULT_PATROL_ROUTE
-        self._waypoint_index = 0
-        self._last_active_incident: tuple[float, IncidentRecord] | None = None
 
     def _warmup_vlm(self) -> None:
         """Warm up the Ollama model in the background so the first trigger is fast."""
@@ -201,44 +157,16 @@ class WatchdogEngine:
         with self._frame_lock:
             return list(self._latest_boxes)
 
-    def get_latest_overlay_state(self) -> tuple[list[BoundingBox], BoxOverlayMode]:
-        """Return the latest live bounding boxes and their semantic overlay mode."""
-        with self._frame_lock:
-            return list(self._latest_boxes), self._latest_overlay_mode
-
     def _set_latest_frame(
         self,
         frame: np.ndarray,
         boxes: list[BoundingBox] | None = None,
-        overlay_mode: BoxOverlayMode | None = None,
     ) -> None:
-        """Store the newest frame, boxes, and overlay mode with short hold smoothing."""
-        now = time.monotonic()
+        """Store the newest frame and optional bounding boxes."""
         with self._frame_lock:
             self._latest_frame = frame
-            if boxes is None:
-                if overlay_mode is not None:
-                    self._latest_overlay_mode = overlay_mode
-                return
-
-            if boxes:
+            if boxes is not None:
                 self._latest_boxes = list(boxes)
-                self._last_nonempty_boxes = list(boxes)
-                self._last_boxes_at = now
-                if overlay_mode is not None:
-                    self._latest_overlay_mode = overlay_mode
-                    self._last_nonempty_mode = overlay_mode
-            elif (
-                self._last_nonempty_boxes
-                and (now - self._last_boxes_at) <= self._box_hold_seconds
-            ):
-                self._latest_boxes = list(self._last_nonempty_boxes)
-                self._latest_overlay_mode = self._last_nonempty_mode
-            else:
-                self._latest_boxes = []
-                self._latest_overlay_mode = "none"
-                self._last_nonempty_boxes = []
-                self._last_nonempty_mode = "none"
 
 #-----------------------------patrol settings-----------------------------
 
@@ -438,7 +366,6 @@ class WatchdogEngine:
         frame: np.ndarray,
         change_ratio: float,
         consecutive_hits: int,
-        baseline_frame: np.ndarray | None = None,
         bounding_boxes: list[BoundingBox] | None = None,
     ) -> None:
         """Record a confirmed motion trigger and push it onto the analysis queue."""
@@ -448,7 +375,6 @@ class WatchdogEngine:
             change_ratio=change_ratio,
             consecutive_frames=consecutive_hits,
             bounding_boxes=boxes,
-            frame_sharpness=compute_frame_sharpness(frame),
         )
         print(
             f"[DETECT] Verandering bevestigd! "
@@ -456,30 +382,20 @@ class WatchdogEngine:
         )
         try:
             self._incident_queue.put_nowait(
-                PendingIncident(
-                    frame=frame.copy(),
-                    event=event,
-                    baseline_frame=baseline_frame.copy() if baseline_frame is not None else None,
-                    bounding_boxes=boxes,
-                )
+                PendingIncident(frame=frame.copy(), event=event)
             )
         except queue.Full:
             print("[DETECT] Incident queue full; skipping duplicate frame")
             self.state.set_dog_state(DogState.SETTLING)
 
     def _handle_camera_frame(self, frame: np.ndarray) -> None:
-        """Process one captured frame across WATCHING, ANALYZING/ALERTING, and patrol."""
+        """Process one captured frame; detect motion ONLY while sitting and WATCHING."""
         dog_state = self.state.get_dog_state()
         robot_pose = self.state.get_robot_pose()
 
         if dog_state == DogState.WATCHING and robot_pose == "sitting":
             result = self.detector.check_frame(frame)
-            mode: BoxOverlayMode = (
-                "confirming"
-                if result.consecutive_hits > 0
-                else ("preview" if result.bounding_boxes else "none")
-            )
-            self._set_latest_frame(frame, boxes=result.bounding_boxes, overlay_mode=mode)
+            self._set_latest_frame(frame, boxes=result.bounding_boxes)
             self.state.record_motion_metric(
                 result.change_ratio,
                 skipped_while_moving=False,
@@ -487,49 +403,19 @@ class WatchdogEngine:
             )
 
             if result.triggered and self.state.try_enter_analyzing():
-                self._set_latest_frame(
-                    frame,
-                    boxes=result.bounding_boxes,
-                    overlay_mode="analyzing",
-                )
-                baseline_color = self.detector.get_baseline_color()
                 self._enqueue_confirmed_incident(
                     frame=frame,
                     change_ratio=result.change_ratio,
                     consecutive_hits=result.consecutive_hits,
-                    baseline_frame=baseline_color,
                     bounding_boxes=result.bounding_boxes,
                 )
             return
 
-        if dog_state in (DogState.ANALYZING, DogState.ALERTING) and robot_pose == "sitting":
-            # Keep baseline locked and track live motion read-only without resetting detector.
-            change_ratio, boxes = self.detector.score_against_baseline(frame)
-            active_mode: BoxOverlayMode = (
-                "alert" if dog_state == DogState.ALERTING else "analyzing"
-            )
-            self._set_latest_frame(
-                frame,
-                boxes=boxes,
-                overlay_mode=active_mode if boxes else "none",
-            )
-            confirm_required = self.state.snapshot().confirm_frames_required
-            self.state.record_motion_metric(
-                change_ratio,
-                skipped_while_moving=False,
-                consecutive_hits=confirm_required,
-            )
-            return
-
-        # Critical anti-false-alarm rule: never trigger alerts unless sitting and WATCHING.
-        self.detector.reset()
-        self.state.record_motion_metric(0.0, skipped_while_moving=True, consecutive_hits=0)
-        preview_boxes = self._preview_tracker.detect(frame)
-        self._set_latest_frame(
-            frame,
-            boxes=preview_boxes,
-            overlay_mode="preview" if preview_boxes else "none",
-        )
+        if dog_state not in (DogState.ANALYZING, DogState.ALERTING):
+            # Critical anti-false-alarm rule: never trigger alerts unless sitting and WATCHING.
+            self.detector.reset()
+            self.state.record_motion_metric(0.0, skipped_while_moving=True, consecutive_hits=0)
+        self._set_latest_frame(frame, boxes=[])
 
     def detection_loop(self) -> None:
         """Task 2: Read camera frames and detect motion ONLY while state is WATCHING."""
@@ -549,237 +435,36 @@ class WatchdogEngine:
                 self.state.wait_or_stop(0.2)
         print("[DETECT] Stationary detection task stopped")
 
-    def _observe_and_select_snapshot(
-        self,
-        pending: PendingIncident,
-    ) -> tuple[np.ndarray, float, list[BoundingBox]] | None:
-        """Observe for `capture_delay_seconds` and pick the sharpest frame with active change."""
+    def _capture_snapshot_after_delay(self, pending: PendingIncident) -> np.ndarray | None:
+        """Wait `capture_delay_seconds` and return the freshest available frame."""
         delay = self.config.capture_delay_seconds
-        if delay <= 0:
-            latest = self.get_latest_frame()
-            chosen = latest if latest is not None else pending.frame
-            return chosen, pending.event.change_ratio, pending.bounding_boxes
-
-        print(
-            f"[ALERT] Beweging gezien — wacht {delay:.1f}s en kies de scherpste snapshot..."
-        )
-        self.state.set_vlm_status(f"observing ({delay:.1f}s)")
-
-        # Preserve direct-call behavior when detector has no locked baseline.
-        if not self.detector.has_locked_baseline():
+        if delay > 0:
+            print(
+                f"[ALERT] Beweging gezien — wacht {delay:.1f}s en neem snapshot voor VLM..."
+            )
+            self.state.set_vlm_status(f"observing ({delay:.1f}s)")
             if self.state.wait_or_stop(delay):
                 return None
-            latest = self.get_latest_frame()
-            chosen = latest if latest is not None else pending.frame
-            return chosen, pending.event.change_ratio, pending.bounding_boxes
 
-        best_score = -1.0
-        best_frame = pending.frame
-        best_ratio = pending.event.change_ratio
-        best_boxes = pending.bounding_boxes
-
-        init_ratio, init_boxes = self.detector.score_against_baseline(pending.frame)
-        if init_ratio >= self.config.motion_area_threshold:
-            init_sharp = compute_frame_sharpness(pending.frame)
-            best_score = init_sharp * (1.0 + min(init_ratio, 0.5) * 4.0)
-            best_ratio = init_ratio
-            best_boxes = init_boxes
-
-        deadline = time.monotonic() + delay
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            if self.state.wait_or_stop(min(0.15, remaining)):
-                return None
-
-            candidate = self.get_latest_frame()
-            if candidate is None:
-                continue
-            cand_ratio, cand_boxes = self.detector.score_against_baseline(candidate)
-            if cand_ratio < self.config.motion_area_threshold:
-                continue
-            cand_sharp = compute_frame_sharpness(candidate)
-            cand_score = cand_sharp * (1.0 + min(cand_ratio, 0.5) * 4.0)
-            if cand_score >= best_score:
-                best_score = cand_score
-                best_frame = candidate
-                best_ratio = cand_ratio
-                best_boxes = cand_boxes
-
-        return best_frame, best_ratio, best_boxes
-
-    def _check_dedup_or_escalation(
-        self,
-        new_risk: RiskLevel,
-    ) -> tuple[bool, IncidentRecord | None, RiskLevel | None]:
-        """Check whether a new incident is a duplicate or a risk escalation."""
-        if self._last_active_incident is None:
-            return False, None, None
-
-        prev_time, prev_record = self._last_active_incident
-        elapsed = time.monotonic() - prev_time
-        if elapsed > self.config.incident_dedup_window_seconds:
-            self._last_active_incident = None
-            return False, None, None
-
-        if RISK_RANK[new_risk] <= RISK_RANK[prev_record.risk_level]:
-            return True, prev_record, None
-
-        return False, prev_record, prev_record.risk_level
-
-    def _apply_operator_command(self, active_incident_id: str) -> bool:
-        """Poll `control.json`; returns True if cooldown should end early."""
-        command = self.control_channel.consume_command()
-        if command is None:
-            return False
-
-        target_id = command.incident_id or active_incident_id
-        status_map: dict[str, IncidentStatus] = {
-            "acknowledge": "acknowledged",
-            "mark_false_alarm": "false_alarm",
-        }
-        new_status = status_map.get(command.action)
-        if new_status is not None and target_id:
-            self.storage.update_incident(target_id, status=new_status)
-
-        if command.action in ("mark_false_alarm", "acknowledge"):
-            self._last_active_incident = None
-
-        print(f"[OPERATOR] Commando ontvangen: {command.action} (incident={target_id})")
-        return True
-
-    def _wait_cooldown_with_control(self, active_incident_id: str) -> None:
-        """Wait `alert_cooldown_seconds` while allowing early resume via operator control."""
-        deadline = time.monotonic() + self.config.alert_cooldown_seconds
-        while not self.state.is_stopped():
-            if self._apply_operator_command(active_incident_id):
-                return
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            if self.state.wait_or_stop(min(0.15, remaining)):
-                return
-
-    def _build_and_store_incident(
-        self,
-        *,
-        pending: PendingIncident,
-        snapshot_frame: np.ndarray,
-        change_ratio: float,
-        bounding_boxes: list[BoundingBox],
-        timestamp: object,
-        incident_id: str,
-        vlm_result: object,
-        should_alarm: bool,
-        should_discord: bool,
-        escalated_from: RiskLevel | None,
-        started_at: float,
-    ) -> IncidentRecord:
-        """Persist snapshots, dispatch Discord if warranted, and save IncidentRecord."""
-        from datetime import datetime
-        from src.vlm_analyzer import VlmAnalysisResult
-
-        assert isinstance(timestamp, datetime)
-        assert isinstance(vlm_result, VlmAnalysisResult)
-
-        snapshot_path = self.storage.save_snapshot(
-            snapshot_frame,
-            incident_id=incident_id,
-            timestamp=timestamp,
-        )
-        baseline_path: str | None = None
-        if pending.baseline_frame is not None:
-            saved_base = self.storage.save_baseline_snapshot(
-                pending.baseline_frame,
-                incident_id=incident_id,
-                timestamp=timestamp,
-            )
-            baseline_path = str(saved_base)
-
-        latency_seconds = round(time.monotonic() - started_at, 3)
-        obs = vlm_result.observation
-        report_nl = format_dutch_report(obs, timestamp, alarm_activated=should_alarm)
-
-        annotated_path: Path | None = None
-        if self.config.annotate_snapshots and bounding_boxes:
-            annotated_frame = draw_incident_boxes(
-                snapshot_frame,
-                bounding_boxes,
-                risk_level=obs.risk_level,
-                label=f"{obs.scene_category.upper()} [{obs.risk_level.upper()}]",
-            )
-            annotated_path = self.storage.save_annotated_snapshot(
-                annotated_frame,
-                incident_id=incident_id,
-                timestamp=timestamp,
-            )
-
-        draft_record = IncidentRecord(
-            incident_id=incident_id,
-            timestamp=timestamp,
-            trigger_reason=pending.event.trigger_reason,
-            change_ratio=change_ratio,
-            description_nl=obs.description_nl,
-            risk_level=obs.risk_level,
-            report_nl=report_nl,
-            latency_seconds=latency_seconds,
-            image_path=str(snapshot_path),
-            annotated_image_path=str(annotated_path) if annotated_path is not None else None,
-            discord_status="skipped",
-            discord_detail="",
-            vlm_used_fallback=vlm_result.used_fallback,
-            is_relevant_incident=obs.is_relevant_incident,
-            scene_category=obs.scene_category,
-            observed_objects=list(obs.observed_objects),
-            alarm_activated=should_alarm,
-            status="open",
-            baseline_image_path=baseline_path,
-            escalated_from=escalated_from,
-            bounding_boxes=list(bounding_boxes),
-        )
-
-        if should_discord:
-            discord_image = annotated_path if annotated_path is not None else snapshot_path
-            notify_result = self.notifier.send_alert(draft_record, discord_image)
-        else:
-            notify_result = NotificationResult(
-                status="skipped",
-                detail=f"Risk '{obs.risk_level}' below DISCORD_MIN_RISK '{self.config.discord_min_risk}'",
-                attempts=0,
-            )
-
-        final_record = draft_record.model_copy(
-            update={
-                "discord_status": notify_result.status,
-                "discord_detail": notify_result.detail,
-            }
-        )
-        self.storage.save_incident(final_record)
-        self.state.record_incident(final_record.incident_id)
-        return final_record
+        latest = self.get_latest_frame()
+        return latest if latest is not None else pending.frame
 
     def _process_incident(self, pending: PendingIncident) -> None:
-        """Verify with Gemma 4 first, filter false alarms, dedup/escalate, then alert."""
+        """Verify with Gemma 4 first, filter false alarms, then alert and store."""
         self.robot.stop()
-        selected = self._observe_and_select_snapshot(pending)
-        if selected is None:
+        snapshot_frame = self._capture_snapshot_after_delay(pending)
+        if snapshot_frame is None:
             return
-        snapshot_frame, best_ratio, best_boxes = selected
 
         alarm_activated = False
         try:
-            started_at = time.monotonic()
+            started_at = pending.detected_monotonic
             timestamp = utc_now()
             incident_id = new_id()
 
             self.state.set_vlm_status(f"analyzing ({self.config.vlm_model})")
             self.state.increment_vlm_calls()
-            vlm_result = self.vlm_analyzer.analyze_frame(
-                snapshot_frame,
-                timestamp,
-                baseline_frame=pending.baseline_frame,
-            )
+            vlm_result = self.vlm_analyzer.analyze_frame(snapshot_frame, timestamp)
             self.state.set_vlm_status(
                 "fallback"
                 if vlm_result.used_fallback
@@ -796,21 +481,6 @@ class WatchdogEngine:
                 print(
                     f"[VLM] Vals alarm gefilterd ({obs.scene_category}): "
                     f"{obs.description_nl}"
-                )
-                return
-
-            is_dup, prev_record, escalated_from = self._check_dedup_or_escalation(obs.risk_level)
-            if is_dup and prev_record is not None:
-                self.state.increment_duplicates_suppressed()
-                self.storage.update_incident(prev_record.incident_id, increment_duplicates=True)
-                self.state.set_vlm_verdict(
-                    f"Duplicaat onderdrukt ({obs.risk_level}): {obs.description_nl}",
-                    obs.risk_level,
-                )
-                print(
-                    f"[ALERT] Duplicaat onderdrukt binnen "
-                    f"{self.config.incident_dedup_window_seconds:.0f}s "
-                    f"(incident {prev_record.incident_id[:8]})"
                 )
                 return
 
@@ -833,33 +503,60 @@ class WatchdogEngine:
                         f"(pose={self.state.get_robot_pose()})"
                     )
 
-            final_record = self._build_and_store_incident(
-                pending=pending,
-                snapshot_frame=snapshot_frame,
-                change_ratio=best_ratio,
-                bounding_boxes=best_boxes,
-                timestamp=timestamp,
+            snapshot_path = self.storage.save_snapshot(
+                snapshot_frame,
                 incident_id=incident_id,
-                vlm_result=vlm_result,
-                should_alarm=should_alarm,
-                should_discord=should_discord,
-                escalated_from=escalated_from,
-                started_at=started_at,
+                timestamp=timestamp,
             )
-            self._last_active_incident = (time.monotonic(), final_record)
+            pre_notify_latency = round(time.monotonic() - started_at, 3)
+            report_nl = format_dutch_report(obs, timestamp, alarm_activated=should_alarm)
+
+            draft_record = IncidentRecord(
+                incident_id=incident_id,
+                timestamp=timestamp,
+                trigger_reason=pending.event.trigger_reason,
+                change_ratio=pending.event.change_ratio,
+                description_nl=obs.description_nl,
+                risk_level=obs.risk_level,
+                report_nl=report_nl,
+                latency_seconds=pre_notify_latency,
+                image_path=str(snapshot_path),
+                discord_status="skipped",
+                discord_detail="",
+                vlm_used_fallback=vlm_result.used_fallback,
+                is_relevant_incident=obs.is_relevant_incident,
+                scene_category=obs.scene_category,
+                observed_objects=list(obs.observed_objects),
+                alarm_activated=should_alarm,
+            )
+
+            if should_discord:
+                notify_result = self.notifier.send_alert(draft_record, snapshot_path)
+            else:
+                notify_result = NotificationResult(
+                    status="skipped",
+                    detail=f"Risk '{obs.risk_level}' below DISCORD_MIN_RISK '{self.config.discord_min_risk}'",
+                    attempts=0,
+                )
+
+            e2e_latency_seconds = round(time.monotonic() - started_at, 3)
+            final_record = draft_record.model_copy(
+                update={
+                    "latency_seconds": e2e_latency_seconds,
+                    "discord_status": notify_result.status,
+                    "discord_detail": notify_result.detail,
+                }
+            )
+            self.storage.save_incident(final_record)
+            self.state.record_incident(final_record.incident_id)
 
             print(
                 f"[ALERT] {final_record.report_nl} "
-                f"(latency: {final_record.latency_seconds:.2f}s)"
+                f"(e2e latency: {final_record.latency_seconds:.2f}s, VLM: {pre_notify_latency:.2f}s)"
             )
 
             if should_alarm:
-                self.state.set_active_incident(
-                    final_record.incident_id,
-                    final_record.risk_level,
-                    awaiting_operator=True,
-                )
-                self._wait_cooldown_with_control(final_record.incident_id)
+                self.state.wait_or_stop(self.config.alert_cooldown_seconds)
         finally:
             if alarm_activated:
                 try:
@@ -867,7 +564,6 @@ class WatchdogEngine:
                 except Exception as error:
                     print(f"[ALERT] Kon alarm niet wissen: {error}")
             self.state.set_alarm_active(False)
-            self.state.set_active_incident(None, None, False)
             self.detector.reset()
             if not self.state.is_stopped():
                 self.state.set_dog_state(DogState.SETTLING)

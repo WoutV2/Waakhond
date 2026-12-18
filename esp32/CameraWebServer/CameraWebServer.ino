@@ -10,8 +10,8 @@
 // ===========================
 // Enter your WiFi credentials
 // ===========================
-const char *ssid = "YOUR_WIFI_SSID";
-const char *password = "YOUR_WIFI_PASSWORD";
+const char *ssid = "oplus_co_aphltq";
+const char *password = "pxgl0485";
 
 void startCameraServer();
 void setupLedFlash();

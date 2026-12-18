@@ -83,14 +83,6 @@ class DiscordNotifier:
                     "inline": True,
                 }
             )
-        if record.escalated_from is not None:
-            fields.append(
-                {
-                    "name": "Escalatie",
-                    "value": f"{record.escalated_from} → {record.risk_level}",
-                    "inline": True,
-                }
-            )
 
         payload = {
             "username": "MechDog Waakhond",
