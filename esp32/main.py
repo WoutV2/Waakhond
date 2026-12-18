@@ -14,8 +14,8 @@ print("[BOOT] Imports done")
 
 sonar = None
 
-SSID = "oplus_co_aphltq"
-PASSWORD = "pxgl0485"
+SSID = "Serhat Arslan my glorious twink"
+PASSWORD = "20060618"
 
 UDP_PORT = 5005
 MAX_DURATION = 2.0
