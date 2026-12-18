@@ -4,7 +4,7 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import numpy as np
 from src.camera import BaseCamera
 from src.config import WatchdogConfig
@@ -31,6 +31,7 @@ class PendingIncident:
 
     frame: np.ndarray
     event: MotionDetectionEvent
+    detected_monotonic: float = field(default_factory=time.monotonic)
 
 
 class WatchdogEngine:
@@ -414,7 +415,7 @@ class WatchdogEngine:
 
         alarm_activated = False
         try:
-            started_at = time.monotonic()
+            started_at = pending.detected_monotonic
             timestamp = utc_now()
             incident_id = new_id()
 
@@ -464,7 +465,7 @@ class WatchdogEngine:
                 incident_id=incident_id,
                 timestamp=timestamp,
             )
-            latency_seconds = round(time.monotonic() - started_at, 3)
+            pre_notify_latency = round(time.monotonic() - started_at, 3)
             report_nl = format_dutch_report(obs, timestamp, alarm_activated=should_alarm)
 
             draft_record = IncidentRecord(
@@ -475,7 +476,7 @@ class WatchdogEngine:
                 description_nl=obs.description_nl,
                 risk_level=obs.risk_level,
                 report_nl=report_nl,
-                latency_seconds=latency_seconds,
+                latency_seconds=pre_notify_latency,
                 image_path=str(snapshot_path),
                 discord_status="skipped",
                 discord_detail="",
@@ -495,8 +496,10 @@ class WatchdogEngine:
                     attempts=0,
                 )
 
+            e2e_latency_seconds = round(time.monotonic() - started_at, 3)
             final_record = draft_record.model_copy(
                 update={
+                    "latency_seconds": e2e_latency_seconds,
                     "discord_status": notify_result.status,
                     "discord_detail": notify_result.detail,
                 }
@@ -506,7 +509,7 @@ class WatchdogEngine:
 
             print(
                 f"[ALERT] {final_record.report_nl} "
-                f"(latency: {final_record.latency_seconds:.2f}s)"
+                f"(e2e latency: {final_record.latency_seconds:.2f}s, VLM: {pre_notify_latency:.2f}s)"
             )
 
             # After the report, so a slow robot reply never delays Discord.
