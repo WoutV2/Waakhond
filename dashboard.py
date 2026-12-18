@@ -13,6 +13,7 @@ if str(WAAKHOND_ROOT) not in sys.path:
 
 from src.config import load_config
 from src.detector import draw_incident_boxes
+from src.launcher import read_log_tail, running_pid, start_watchdog, stop_watchdog
 from src.models import (
     DogState,
     IncidentRecord,
@@ -49,6 +50,66 @@ STATUS_BADGES: dict[str, str] = {
     "false_alarm": "🚫 Vals alarm",
     "resolved": "✔️ Afgehandeld",
 }
+
+
+PATROL_LABELS: dict[str, str] = {
+    "straight": "Rechtdoor lopen + draaien bij muur",
+    "stationary": "Stilstaan en kijken (geen patrouille)",
+    "circle": "Cirkel (nog niet beschikbaar)",
+}
+
+
+def render_controls(config) -> None:
+    """Start/stop panel: choose the patrol version and run watchdog_app.py in the background."""
+    pid = running_pid(config)
+    running = pid is not None
+
+    with st.container(border=True):
+        left, mid, right = st.columns([2.2, 1.4, 1.2])
+        patrol = left.radio(
+            "Patrouilleversie",
+            options=list(PATROL_LABELS),
+            format_func=PATROL_LABELS.get,
+            index=0,
+            key="patrol_choice",
+            disabled=running,
+        )
+        backend_options = ["mock", "amqp", "udp"]
+        backend = mid.selectbox(
+            "Robot",
+            options=backend_options,
+            index=backend_options.index(config.robot_backend)
+            if config.robot_backend in backend_options
+            else 0,
+            key="backend_choice",
+            disabled=running,
+        )
+        preview = mid.checkbox("Cameravenster tonen", value=False, key="preview_choice", disabled=running)
+
+        if running:
+            right.success(f"Draait (pid {pid})")
+            if right.button("⏹ Stop", type="primary", use_container_width=True):
+                with st.spinner("Hond stopt..."):
+                    graceful = stop_watchdog(config)
+                if not graceful:
+                    st.warning("Programma reageerde niet en is geforceerd gestopt.")
+                st.rerun()
+        else:
+            right.info("Gestopt")
+            if patrol == "circle":
+                right.button("▶ Start", disabled=True, use_container_width=True)
+            elif right.button("▶ Start", type="primary", use_container_width=True):
+                with st.spinner("Starten..."):
+                    started = start_watchdog(config, patrol, preview, backend)
+                if not started:
+                    st.error("Starten mislukt, zie de log hieronder.")
+                else:
+                    st.rerun()
+
+        log_text = read_log_tail(config)
+        if log_text:
+            with st.expander("Console-uitvoer"):
+                st.code(log_text)
 
 
 def render_state_banner(snapshot: RuntimeSnapshot | None) -> None:
@@ -330,6 +391,12 @@ def main() -> None:
         snapshots_dir=config.snapshots_dir,
     )
     control = OperatorControlChannel(control_file=config.control_file)
+
+    @st.fragment(run_every="2s")
+    def _controls() -> None:
+        render_controls(config)
+
+    _controls()
 
     st.sidebar.header("Dashboard Instellingen")
     auto_refresh = st.sidebar.checkbox("Auto-refresh (elke 2s)", value=True)

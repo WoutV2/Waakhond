@@ -97,6 +97,7 @@ class WatchdogConfig(BaseModel):
     alarm_min_risk: RiskLevel = "middel"
     discord_min_risk: RiskLevel = "middel"
     stationary_only: bool = False
+    patrol_mode: str = "straight"  # straight | circle (circle is not built yet)
     annotate_snapshots: bool = True
 
     # Data paths
@@ -116,6 +117,21 @@ class WatchdogConfig(BaseModel):
     def state_file(self) -> Path:
         """JSON file holding the latest live state for the Streamlit dashboard."""
         return self.data_dir / "state.json"
+
+    @property
+    def pid_file(self) -> Path:
+        """Holds the process id of the running watchdog_app.py (written by the app)."""
+        return self.data_dir / "watchdog.pid"
+
+    @property
+    def stop_file(self) -> Path:
+        """Created by the dashboard to ask the running watchdog_app.py to shut down cleanly."""
+        return self.data_dir / "stop.flag"
+
+    @property
+    def log_file(self) -> Path:
+        """Console output of a watchdog_app.py that was started from the dashboard."""
+        return self.data_dir / "watchdog.log"
 
     @property
     def control_file(self) -> Path:
@@ -180,6 +196,7 @@ def load_config(
         "alarm_min_risk": _env_str("ALARM_MIN_RISK", "middel").lower(),
         "discord_min_risk": _env_str("DISCORD_MIN_RISK", "middel").lower(),
         "stationary_only": _env_bool("STATIONARY_ONLY", False),
+        "patrol_mode": _env_str("PATROL_MODE", "straight").lower(),
         "annotate_snapshots": _env_bool("ANNOTATE_SNAPSHOTS", True),
     }
 

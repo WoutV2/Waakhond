@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 import cv2
@@ -89,6 +90,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Skip patrol steps and keep the camera stationary (SETTLING -> WATCHING).",
     )
     parser.add_argument(
+        "--patrol",
+        choices=["straight", "circle"],
+        default=None,
+        help="Patrol version: straight (walk, turn at a wall) or circle (not built yet).",
+    )
+    parser.add_argument(
         "--camera",
         type=str,
         default=None,
@@ -108,6 +115,8 @@ def build_cli_overrides(args: argparse.Namespace) -> dict[str, object]:
     overrides: dict[str, object] = {}
     if args.stationary_only:
         overrides["stationary_only"] = True
+    if args.patrol is not None:
+        overrides["patrol_mode"] = args.patrol
     if args.camera is not None:
         overrides["camera_source"] = args.camera
     if args.backend is not None:
@@ -279,12 +288,14 @@ def build_engine(config: WatchdogConfig) -> WatchdogEngine:
     )
 
 
-def run_preview_loop(engine: WatchdogEngine) -> None:
+def run_preview_loop(engine: WatchdogEngine, stop_file: Path | None = None) -> None:
     """Display the live OpenCV HUD until the user presses Q/Esc or shutdown is triggered."""
     window_name = "MechDog Waakhond - Live Preview"
     cv2.namedWindow(window_name, cv2.WINDOW_NORMAL)
     try:
         while not engine.state.is_stopped():
+            if stop_file is not None and stop_file.exists():
+                break
             frame = engine.get_latest_frame()
             if frame is not None:
                 boxes, overlay_mode = engine.get_latest_overlay_state()
@@ -312,21 +323,30 @@ def main(argv: list[str] | None = None) -> None:
     print(
         f"[WAAKHOND] Starting | backend={config.robot_backend} | "
         f"camera={config.camera_source} | model={config.vlm_model} | "
-        f"stationary_only={config.stationary_only} | discord={discord_mode}"
+        f"stationary_only={config.stationary_only} | patrol={config.patrol_mode} | "
+        f"discord={discord_mode}"
     )
+
+    # The dashboard starts/stops this program through these two files.
+    config.data_dir.mkdir(parents=True, exist_ok=True)
+    config.stop_file.unlink(missing_ok=True)
+    config.pid_file.write_text(str(os.getpid()), encoding="utf-8")
 
     engine = build_engine(config)
     engine.start()
     try:
         if args.preview:
-            run_preview_loop(engine)
+            run_preview_loop(engine, config.stop_file)
         else:
             while not engine.state.wait_or_stop(0.25):
-                pass
+                if config.stop_file.exists():
+                    break
     except KeyboardInterrupt:
         print("\n[WAAKHOND] Ctrl+C ontvangen, bezig met afsluiten...")
     finally:
         engine.stop(join_timeout=2.0)
+        config.pid_file.unlink(missing_ok=True)
+        config.stop_file.unlink(missing_ok=True)
         print("[WAAKHOND] Netjes afgesloten.")
 
 
