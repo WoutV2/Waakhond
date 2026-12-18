@@ -174,6 +174,8 @@ class WatchdogEngine:
             if boxes is not None:
                 self._latest_boxes = list(boxes)
 
+#-----------------------------patrol settings-----------------------------
+
     OBSTACLE_CM = 30      # closer than this = something in the way
     CLEAR_CM = 40         # room needed to turn; the sonar sees the floor at ~52 cm, so stay below
     NO_ECHO_CM = 500      # sonar returns e.g. 6142 or 6553 when it missed the echo
@@ -181,6 +183,17 @@ class WatchdogEngine:
     TURN_SECONDS = 2.0    # the ESP32 rejects more than MAX_DURATION (2.0)
     BACK_SECONDS = 2.0
     TURNS = 4             # ~180 degrees: TURN_RIGHT (50, -50) measured ~45 degrees per 2 s on the real dog
+
+    STOP_SECONDS = 0.5  # wait after a stop command to let the robot settle before moving again
+    _straight_line_stop = 0
+    STRAIGHT_STEPS_UNTIL_PAUSE = 30  # after this many straight steps, pause to sit and watch
+
+    CIRCLE_STRAIGHT_STEPS = 0     # straight steps between two arcs; 0 = tightest circle
+    CIRCLE_STRAIGHT_SECONDS = 1.0  # length of one straight step (max 2.0)
+    CIRCLE_TURNS_PER_LAP = 8      # 8 x TURN_SECONDS (2 s, ~45 deg) = ~360 deg; 0 = never pause
+
+    _circle_phase = 0             # straight steps done since the last arc
+    _lap_turns = 0       
 
     _needs_stand = True   # stand up before the next movement
     _watched = False      # already sat and watched the current obstacle
@@ -249,10 +262,34 @@ class WatchdogEngine:
             self.state.wait_or_stop(seconds)
         return status
 
+    def _circle_step(self) -> WatchdogStatus:
+        """One step of the circle. Returns None when a lap is finished (time to watch)."""
+        if self.CIRCLE_TURNS_PER_LAP and self._lap_turns >= self.CIRCLE_TURNS_PER_LAP:
+            self._lap_turns = 0
+            self._circle_phase = 0
+            return None
+
+        if self._circle_phase < self.CIRCLE_STRAIGHT_STEPS:
+            self._circle_phase += 1
+            seconds = self.CIRCLE_STRAIGHT_SECONDS
+            status = self.robot.move_forward(seconds)
+            self._sit_and_watch("pauze in patrouille") #hier stonden seconden 
+        else:
+            self._circle_phase = 0
+            self._lap_turns += 1
+            seconds = self.TURN_SECONDS
+            status = self.robot.turn_right(seconds)
+
+        # The ESP32 replies at the start of a movement, so wait until it is finished,
+        # otherwise the next command cuts this one short.
+        if status.status == "acknowledged":
+            self.state.wait_or_stop(self.STEP_SECONDS)
+        return status
+
     def _run_patrol_cycle(self) -> None:
         """Walk until something is close, watch it, then turn away if still blocked."""
         if self.state.get_dog_state() in (DogState.ANALYZING, DogState.ALERTING):
-            self.state.wait_or_stop(0.05)
+            self.state.wait_or_stop(self.STOP_SECONDS)
             return
 
         if self.config.stationary_only:
@@ -285,12 +322,24 @@ class WatchdogEngine:
             return
         else:
             self._watched = False
-            status = self.robot.move_forward(self.STEP_SECONDS)
+            if self.config.patrol_mode == "circle":
+                status = self._circle_step()
+                if status is None:  # lap finished: sit and watch once
+                    print("[PATROL] Ronde klaar -> kijken")
+                    self._sit_and_watch("Ronde klaar")
+                    return
+            else:
+                status = self.robot.move_forward(self.STEP_SECONDS)
+                if self._straight_line_stop > self.STRAIGHT_STEPS_UNTIL_PAUSE: 
+                    self._sit_and_watch("pauze in patrouille")
+                    self._straight_line_stop = 0
+                else:
+                    self._straight_line_stop += 1
 
         self.state.set_robot_status(status.status)
         if status.status != "acknowledged":
             self.robot.stop()
-            self.state.wait_or_stop(0.5)
+            self.state.wait_or_stop(self.STOP_SECONDS)
 
     def patrol_loop(self) -> None:
         """Task 1: walk forward, watch obstacles, turn around."""

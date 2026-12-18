@@ -94,7 +94,8 @@ class WatchdogConfig(BaseModel):
     alarm_min_risk: RiskLevel = "laag"
     discord_min_risk: RiskLevel = "laag"
     stationary_only: bool = False
-    patrol_mode: str = "straight"  # straight | circle (circle is not built yet)
+    patrol_mode: str = "straight"  # straight | circle
+    annotate_snapshots: bool = True
 
     # Data paths
     data_dir: Path = Field(default_factory=default_data_dir)
