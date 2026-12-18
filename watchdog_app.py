@@ -93,7 +93,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--patrol",
         choices=["straight", "circle"],
         default=None,
-        help="Patrol version: straight (walk, turn at a wall) or circle (not built yet).",
+        help="Patrol version: straight (walk, turn at a wall) or circle (walk in a circle).",
     )
     parser.add_argument(
         "--camera",

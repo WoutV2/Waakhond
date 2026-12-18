@@ -11,6 +11,7 @@ from src.config import WAAKHOND_DIR, WatchdogConfig
 PATROL_FLAGS: dict[str, list[str]] = {
     "straight": ["--patrol", "straight"],
     "stationary": ["--stationary-only"],
+    "circle": ["--patrol", "circle"],
 }
 
 
