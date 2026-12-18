@@ -64,6 +64,24 @@ docker compose up -d
 
 ---
 
+## Blaffen testen
+
+De hond blaft met de buzzer: twee korte "woefs" met dalende toon.
+
+**Thuis (mock, geen hond nodig).** De laptop speelt twee dalende piepjes (alleen op Windows):
+
+```powershell
+.\.venv\Scripts\python.exe tools\bark_test.py
+```
+
+**Op de echte hond.** Upload `esp32/main.py` zoals het team dat altijd doet (MicroPython, **niet** via Arduino), vul `ROBOT_IP` in `.env` in en run:
+
+```powershell
+.\.venv\Scripts\python.exe tools\bark_test.py --backend udp
+```
+
+---
+
 ## Hoe teamgenoten hierop kunnen inhaken
 
 - **Fysieke MechDog & ESP32**: flash [esp32_watchdog_template.py](esp32/esp32_watchdog_template.py) met Wi-Fi gegevens, vul `ROBOT_IP` in `.env` in en run met `--backend udp`.

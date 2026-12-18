@@ -4,6 +4,7 @@ Provides UDP command handling for forward/backward patrol movement plus:
 - Pitch-based SIT / STAND posture transitions
 - Camera-alert-only ALARM / CLEAR_ALARM buzzer feedback (no ultrasonic sensor)
 - Wi-Fi auto-reconnect helper (`ensure_wifi_connected`)
+- BARK: buzzer "woof woof"
 
 Flash onto the ESP32 with SSID/PASSWORD filled in when integrating the real robot.
 """
@@ -32,6 +33,10 @@ SIT_TRANSFORM_MS = 500
 
 ALARM_BEEP_FREQ_HZ = 800
 ALARM_BEEP_DURATION_MS = 100
+
+BARK_WOOF_TONES_HZ = (600, 450, 300)  # falling pitch
+BARK_TONE_MS = 60
+BARK_PAUSE_MS = 120
 
 MOVEMENTS: dict[str, tuple[int, int]] = {
     "FORWARD": (80, 0),
@@ -122,6 +127,18 @@ def _pulse_alarm_buzzer(beep: object) -> None:
     beep.playTone(ALARM_BEEP_FREQ_HZ, ALARM_BEEP_DURATION_MS, True)
 
 
+def _bark(beep: object) -> None:
+    """Bark once: two buzzer woofs."""
+    # TODO: check on the dog whether playTone(..., True) waits for the tone to end.
+    # The sleep keeps the tones apart if it does not; if it does, total stays < 1 s.
+    for woof in range(2):
+        if woof:
+            time.sleep(BARK_PAUSE_MS / 1000.0)
+        for frequency in BARK_WOOF_TONES_HZ:
+            beep.playTone(frequency, BARK_TONE_MS, True)
+            time.sleep(BARK_TONE_MS / 1000.0)
+
+
 def _execute_instant_command(
     command: str,
     mechdog: object,
@@ -159,6 +176,10 @@ def _execute_instant_command(
     if command == "CLEAR_ALARM":
         state.alarm_active = False
         return "OK:CLEAR_ALARM", True
+
+    if command == "BARK":
+        _bark(beep)
+        return "OK:BARK", True
 
     if command == "SHUTDOWN":
         mechdog.move(0, 0)

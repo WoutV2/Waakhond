@@ -5,11 +5,10 @@ import socket
 import threading
 import time
 from abc import ABC, abstractmethod
-from pathlib import Path
 import pika
 import pika.exceptions
 from pika.adapters.blocking_connection import BlockingChannel
-from src.config import DEFAULT_BARK_SOUND_PATH, WAAKHOND_DIR, WatchdogConfig
+from src.config import WatchdogConfig
 from src.models import (
     MOVEMENT_ACTIONS,
     WatchdogAction,
@@ -33,35 +32,16 @@ def play_alarm_beep() -> None:
         print(f"[ROBOT-MOCK] Alarm beep unavailable: {error}")
 
 
-def _play_mp3(sound_path: Path) -> None:
-    """Play an MP3 to the end with the built-in Windows winmm MCI API."""
-    import ctypes
-
-    def send(command: str) -> None:
-        error = ctypes.windll.winmm.mciSendStringW(command, None, 0, None)
-        if error:
-            raise OSError(f"MCI error {error}: {command}")
-
-    alias = f"bark_{time.monotonic_ns()}"
-    send(f'open "{sound_path}" type mpegvideo alias {alias}')
-    try:
-        send(f"play {alias} wait")
-    finally:
-        send(f"close {alias}")
-
-
-def play_bark_sound(sound_path: Path) -> None:
-    """Play the bark sound, falling back to a beep. Never raises."""
+def play_bark_beep() -> None:
+    """Play two short falling beeps like the dog's buzzer bark. Never raises."""
     if winsound is None:
-        print("[ROBOT-MOCK] Woef! (geluid alleen op Windows)")
+        print("[ROBOT-MOCK] Woef woef! (geluid alleen op Windows)")
         return
     try:
-        if not sound_path.is_file():
-            raise OSError(f"Bark sound not found: {sound_path}")
-        _play_mp3(sound_path)
-    except Exception as error:
-        print(f"[ROBOT-MOCK] Bark sound unavailable: {error}")
-        play_alarm_beep()
+        winsound.Beep(600, 150)
+        winsound.Beep(350, 150)
+    except (RuntimeError, OSError) as error:
+        print(f"[ROBOT-MOCK] Bark beep unavailable: {error}")
 
 
 def declare_amqp_queues(
@@ -143,12 +123,10 @@ class LocalMockRobotAdapter(BaseRobotAdapter):
         enable_beep: bool = True,
         simulate_delay: bool = True,
         distance_sequence: list[float] | None = None,
-        bark_sound_path: Path = WAAKHOND_DIR / DEFAULT_BARK_SOUND_PATH,
     ) -> None:
         self.robot_id = robot_id
         self.enable_beep = enable_beep
         self.simulate_delay = simulate_delay
-        self.bark_sound_path = bark_sound_path
         self.bark_thread: threading.Thread | None = None
         self._distance_sequence = distance_sequence
         self._distance_index = 0
@@ -247,8 +225,7 @@ class LocalMockRobotAdapter(BaseRobotAdapter):
         print("[ROBOT-MOCK] BARK (woef!)")
         if self.enable_beep:
             self.bark_thread = threading.Thread(
-                target=play_bark_sound,
-                args=(self.bark_sound_path,),
+                target=play_bark_beep,
                 name="mock-bark",
                 daemon=True,
             )
@@ -607,7 +584,6 @@ def create_robot_adapter(config: WatchdogConfig) -> BaseRobotAdapter:
         return LocalMockRobotAdapter(
             robot_id=config.robot_id,
             enable_beep=config.mock_enable_beep,
-            bark_sound_path=config.bark_sound_path,
         )
     if backend == "amqp":
         return AmqpRobotAdapter(

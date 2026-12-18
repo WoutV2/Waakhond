@@ -1,13 +1,16 @@
-"""Offline tests for the bark command: model rules, mock playback, and UDP wire format."""
+"""Offline tests for the bark command: model rules, mock beep, firmware, and UDP wire format."""
 from __future__ import annotations
 
+import runpy
 import socket
+import sys
+import threading
 import time
-from pathlib import Path
+from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 import src.robot_adapter as robot_adapter
-from src.config import WAAKHOND_DIR, WatchdogConfig
+from src.config import WAAKHOND_DIR
 from src.models import WatchdogCommand
 from tools import bark_test
 
@@ -19,50 +22,39 @@ def test_bark_takes_no_duration() -> None:
         WatchdogCommand(robot_id="01", action="bark", duration_s=1.0)
 
 
-def test_bark_sound_path_is_resolved_from_repo_root() -> None:
-    """Verify the default and relative overrides point inside the repo."""
-    assert WatchdogConfig().bark_sound_path.is_file()
-    assert WatchdogConfig(bark_sound_path="x.mp3").bark_sound_path == WAAKHOND_DIR / "x.mp3"
-
-
-def test_mock_records_bark_and_plays_configured_sound(
+def test_mock_records_bark_and_beeps_off_the_calling_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify the mock adapter records bark and plays the sound off the calling thread."""
-    played: list[Path] = []
-    monkeypatch.setattr(robot_adapter, "play_bark_sound", played.append)
-    robot = robot_adapter.LocalMockRobotAdapter(bark_sound_path=Path("woef.mp3"))
+    """Verify the mock adapter records bark and beeps in the background."""
+    threads: list[str] = []
+    monkeypatch.setattr(
+        robot_adapter,
+        "play_bark_beep",
+        lambda: threads.append(threading.current_thread().name),
+    )
+    robot = robot_adapter.LocalMockRobotAdapter()
 
     assert robot.bark().status == "acknowledged"
     assert robot.bark_thread is not None
     robot.bark_thread.join(timeout=2.0)
 
-    assert played == [Path("woef.mp3")]
+    assert threads == ["mock-bark"]
     assert [cmd.action for cmd in robot.command_history] == ["bark"]
 
 
-@pytest.mark.parametrize("file_exists", [False, True])
-def test_bark_falls_back_to_beep(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    file_exists: bool,
-) -> None:
-    """Verify a missing file or failing playback beeps instead of raising."""
-    sound = tmp_path / "woef.mp3"
-    if file_exists:
-        sound.write_bytes(b"not an mp3")
+def test_bark_beep_falls_and_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify two falling beeps, and that a broken speaker is only logged."""
+    tones: list[int] = []
+    fake = SimpleNamespace(Beep=lambda hz, ms: tones.append(hz))
+    monkeypatch.setattr(robot_adapter, "winsound", fake)
+    robot_adapter.play_bark_beep()
+    assert len(tones) == 2 and tones[0] > tones[1]
 
-    def broken_playback(path: Path) -> None:
-        raise OSError("no audio device")
+    def broken(hz: int, ms: int) -> None:
+        raise RuntimeError("no audio device")
 
-    beeps: list[bool] = []
-    monkeypatch.setattr(robot_adapter, "winsound", object())
-    monkeypatch.setattr(robot_adapter, "_play_mp3", broken_playback)
-    monkeypatch.setattr(robot_adapter, "play_alarm_beep", lambda: beeps.append(True))
-
-    robot_adapter.play_bark_sound(sound)
-
-    assert beeps == [True]
+    fake.Beep = broken
+    robot_adapter.play_bark_beep()
 
 
 def test_udp_adapter_sends_bark(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,15 +88,43 @@ def test_udp_adapter_sends_bark(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_bark_tool_waits_for_the_mock_sound(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Verify tools/bark_test.py uses the mock by default and waits for playback."""
-    finished: list[Path] = []
+    """Verify tools/bark_test.py uses the mock by default and waits for the beeps."""
+    finished: list[bool] = []
 
-    def slow_playback(path: Path) -> None:
+    def slow_beep() -> None:
         time.sleep(0.1)
-        finished.append(path)
+        finished.append(True)
 
-    monkeypatch.setattr(robot_adapter, "play_bark_sound", slow_playback)
+    monkeypatch.setattr(robot_adapter, "play_bark_beep", slow_beep)
     monkeypatch.setenv("ROBOT_BACKEND", "udp")
 
     assert bark_test.main([]) == 0
-    assert len(finished) == 1
+    assert finished == [True]
+
+
+def load_firmware(monkeypatch: pytest.MonkeyPatch) -> dict:
+    """Load the dog firmware with empty Hiwonder stand-ins and return its globals."""
+    fakes = {
+        "network": {},
+        "Hiwonder": {},
+        "HW_MechDog": {"MechDog": None},
+        "Hiwonder_IIC": {},
+    }
+    for name, attributes in fakes.items():
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attributes))
+    script = WAAKHOND_DIR / "esp32" / "main.py"
+    return runpy.run_path(str(script))["execute_command"].__globals__
+
+
+def test_firmware_bark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify BARK plays two short falling woofs on the buzzer."""
+    firmware = load_firmware(monkeypatch)
+    tones: list[tuple[int, int]] = []
+    beep = SimpleNamespace(playTone=lambda hz, ms, flag: tones.append((hz, ms)))
+
+    reply = firmware["execute_command"]("BARK", None, beep, firmware["ServerState"]())
+
+    assert reply == ("OK:BARK", True)
+    assert [hz for hz, _ in tones] == [600, 450, 300] * 2
+    # Stays under 1 s even if playTone blocks on top of the sleeps.
+    assert sum(ms for _, ms in tones) * 2 + firmware["BARK_PAUSE_MS"] < 1000
