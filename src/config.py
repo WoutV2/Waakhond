@@ -5,10 +5,11 @@ import os
 from pathlib import Path
 from typing import Literal
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from src.models import RiskLevel
 
 WAAKHOND_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_BARK_SOUND_PATH = "esp32/assets/sounds/eren_woef.mp3"
 
 
 def default_data_dir() -> Path:
@@ -73,6 +74,12 @@ class WatchdogConfig(BaseModel):
     mock_mode: str = "ok"
     mock_enable_beep: bool = True
 
+    # Bark
+    bark_on_incident: bool = True
+    bark_sound_path: Path = Field(  # played by the local mock
+        default=Path(DEFAULT_BARK_SOUND_PATH), validate_default=True
+    )
+
     # Camera & Discord
     camera_source: str = "0"
     camera_rotate: Literal[0, 90, 180, 270] = 180  # only applied to http streams (the dog camera)
@@ -92,6 +99,12 @@ class WatchdogConfig(BaseModel):
     discord_min_risk: RiskLevel = "middel"
     stationary_only: bool = False
     patrol_mode: str = "straight"  # straight | circle (circle is not built yet)
+
+    @field_validator("bark_sound_path")
+    @classmethod
+    def resolve_bark_sound_path(cls, path: Path) -> Path:
+        """Resolve a relative bark sound path against the repo root."""
+        return path if path.is_absolute() else WAAKHOND_DIR / path
 
     # Data paths
     data_dir: Path = Field(default_factory=default_data_dir)
@@ -162,6 +175,8 @@ def load_config(
         "command_max_age_seconds": _env_int("COMMAND_MAX_AGE_SECONDS", 10),
         "mock_mode": _env_str("MOCK_MODE", "ok").lower(),
         "mock_enable_beep": _env_bool("MOCK_ENABLE_BEEP", True),
+        "bark_on_incident": _env_bool("BARK_ON_INCIDENT", True),
+        "bark_sound_path": _env_str("BARK_SOUND_PATH", DEFAULT_BARK_SOUND_PATH),
         "camera_source": _env_str("CAMERA_SOURCE", "0"),
         "camera_rotate": _env_int("CAMERA_ROTATE", 180),
         "discord_webhook_url": _env_str("DISCORD_WEBHOOK_URL", ""),

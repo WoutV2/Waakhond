@@ -5,10 +5,11 @@ import socket
 import threading
 import time
 from abc import ABC, abstractmethod
+from pathlib import Path
 import pika
 import pika.exceptions
 from pika.adapters.blocking_connection import BlockingChannel
-from src.config import WatchdogConfig
+from src.config import DEFAULT_BARK_SOUND_PATH, WAAKHOND_DIR, WatchdogConfig
 from src.models import (
     MOVEMENT_ACTIONS,
     WatchdogAction,
@@ -30,6 +31,37 @@ def play_alarm_beep() -> None:
         winsound.Beep(880, 180)
     except (RuntimeError, OSError) as error:
         print(f"[ROBOT-MOCK] Alarm beep unavailable: {error}")
+
+
+def _play_mp3(sound_path: Path) -> None:
+    """Play an MP3 to the end with the built-in Windows winmm MCI API."""
+    import ctypes
+
+    def send(command: str) -> None:
+        error = ctypes.windll.winmm.mciSendStringW(command, None, 0, None)
+        if error:
+            raise OSError(f"MCI error {error}: {command}")
+
+    alias = f"bark_{time.monotonic_ns()}"
+    send(f'open "{sound_path}" type mpegvideo alias {alias}')
+    try:
+        send(f"play {alias} wait")
+    finally:
+        send(f"close {alias}")
+
+
+def play_bark_sound(sound_path: Path) -> None:
+    """Play the bark sound, falling back to a beep. Never raises."""
+    if winsound is None:
+        print("[ROBOT-MOCK] Woef! (geluid alleen op Windows)")
+        return
+    try:
+        if not sound_path.is_file():
+            raise OSError(f"Bark sound not found: {sound_path}")
+        _play_mp3(sound_path)
+    except Exception as error:
+        print(f"[ROBOT-MOCK] Bark sound unavailable: {error}")
+        play_alarm_beep()
 
 
 def declare_amqp_queues(
@@ -90,6 +122,10 @@ class BaseRobotAdapter(ABC):
         """Deactivate the robot's alarm after an incident cooldown."""
 
     @abstractmethod
+    def bark(self) -> WatchdogStatus:
+        """Have the robot bark once."""
+
+    @abstractmethod
     def read_distance_cm(self) -> float | None:
         """Read the front ultrasonic obstacle distance in centimeters."""
 
@@ -107,10 +143,13 @@ class LocalMockRobotAdapter(BaseRobotAdapter):
         enable_beep: bool = True,
         simulate_delay: bool = True,
         distance_sequence: list[float] | None = None,
+        bark_sound_path: Path = WAAKHOND_DIR / DEFAULT_BARK_SOUND_PATH,
     ) -> None:
         self.robot_id = robot_id
         self.enable_beep = enable_beep
         self.simulate_delay = simulate_delay
+        self.bark_sound_path = bark_sound_path
+        self.bark_thread: threading.Thread | None = None
         self._distance_sequence = distance_sequence
         self._distance_index = 0
         self._lock = threading.Lock()
@@ -202,6 +241,19 @@ class LocalMockRobotAdapter(BaseRobotAdapter):
             self.alarm_active = False
         print("[ROBOT-MOCK] ALARM CLEARED")
         return self._record_and_ack("clear_alarm", None, "Mock alarm cleared")
+
+    def bark(self) -> WatchdogStatus:
+        """Simulate a bark, playing the sound in the background."""
+        print("[ROBOT-MOCK] BARK (woef!)")
+        if self.enable_beep:
+            self.bark_thread = threading.Thread(
+                target=play_bark_sound,
+                args=(self.bark_sound_path,),
+                name="mock-bark",
+                daemon=True,
+            )
+            self.bark_thread.start()
+        return self._record_and_ack("bark", None, "Mock bark")
 
     def read_distance_cm(self) -> float | None:
         """Return the next scripted or simulated ultrasonic distance in centimeters."""
@@ -379,6 +431,10 @@ class AmqpRobotAdapter(BaseRobotAdapter):
         """Send an alarm clear command over AMQP."""
         return self._send_command("clear_alarm")
 
+    def bark(self) -> WatchdogStatus:
+        """Send a bark command over AMQP."""
+        return self._send_command("bark")
+
     def read_distance_cm(self) -> float | None:
         """Query ultrasonic distance over AMQP; None if the reading failed."""
         reply = self._send_command("distance")
@@ -528,6 +584,10 @@ class UdpRobotAdapter(BaseRobotAdapter):
         """Send an alarm clear command over UDP."""
         return self._send_udp("clear_alarm")
 
+    def bark(self) -> WatchdogStatus:
+        """Send a bark command over UDP."""
+        return self._send_udp("bark")
+
     def read_distance_cm(self) -> float | None:
         """Query ultrasonic distance over UDP; None if the reading failed."""
         reply = self._send_udp("distance")
@@ -547,6 +607,7 @@ def create_robot_adapter(config: WatchdogConfig) -> BaseRobotAdapter:
         return LocalMockRobotAdapter(
             robot_id=config.robot_id,
             enable_beep=config.mock_enable_beep,
+            bark_sound_path=config.bark_sound_path,
         )
     if backend == "amqp":
         return AmqpRobotAdapter(

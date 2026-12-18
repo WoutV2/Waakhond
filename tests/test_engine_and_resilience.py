@@ -616,3 +616,49 @@ def test_engine_populates_bounding_boxes_only_during_watching(tmp_path: Path) ->
     engine._handle_camera_frame(motion)
     assert engine.get_latest_bounding_boxes() == []
     engine.stop(join_timeout=1.0)
+
+
+RELEVANT_PAYLOAD = (
+    '{"description_nl": "Persoon staat bij de deur.", "risk_level": "hoog", '
+    '"is_relevant_incident": true, "scene_category": "persoon"}'
+)
+
+
+@pytest.mark.parametrize(
+    ("payload", "bark_on_incident", "expected_barks"),
+    [
+        (RELEVANT_PAYLOAD, True, 1),
+        (RELEVANT_PAYLOAD, False, 0),
+        (RELEVANT_PAYLOAD.replace("true", "false"), True, 0),  # unconfirmed trigger
+        ("geen json", True, 0),  # VLM failure -> fallback observation
+    ],
+)
+def test_engine_barks_only_on_confirmed_incident(
+    tmp_path: Path,
+    payload: str,
+    bark_on_incident: bool,
+    expected_barks: int,
+) -> None:
+    """Verify bark follows a VLM-confirmed incident and nothing else."""
+    config = WatchdogConfig(
+        data_dir=tmp_path,
+        capture_delay_seconds=0.0,
+        alert_cooldown_seconds=0.02,
+        vlm_warmup_on_start=False,
+        bark_on_incident=bark_on_incident,
+    )
+    robot = LocalMockRobotAdapter(enable_beep=False, simulate_delay=False)
+    engine, _ = create_test_engine(config, robot=robot, vlm_payloads=[payload])
+    engine.state.set_patrol_info("sitting", "Test")
+    engine.state.set_dog_state(DogState.ANALYZING)
+
+    engine._process_incident(
+        PendingIncident(
+            frame=make_test_frame(bright_box=True),
+            event=MotionDetectionEvent(change_ratio=0.12, consecutive_frames=3),
+        )
+    )
+
+    actions = [cmd.action for cmd in robot.command_history]
+    assert actions.count("bark") == expected_barks
+    engine.stop(join_timeout=1.0)

@@ -39,6 +39,7 @@ WatchdogAction = Literal[
     "stand",
     "alarm",
     "clear_alarm",
+    "bark",
     "distance",
 ]
 

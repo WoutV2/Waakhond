@@ -503,6 +503,10 @@ class WatchdogEngine:
                 f"(latency: {final_record.latency_seconds:.2f}s)"
             )
 
+            # After the report, so a slow robot reply never delays Discord.
+            if alarm_activated and self.config.bark_on_incident and not vlm_result.used_fallback:
+                self.robot.bark()
+
             if should_alarm:
                 self.state.wait_or_stop(self.config.alert_cooldown_seconds)
         finally:
