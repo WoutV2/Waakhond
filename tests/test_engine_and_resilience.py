@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 import pytest
-from src.camera import CameraStream, SyntheticCamera
+from src.camera import CameraStream, SyntheticCamera, create_camera
 from src.config import WatchdogConfig
 from src.detector import StationaryMotionDetector
 from src.engine import PendingIncident, WatchdogEngine
@@ -266,6 +266,25 @@ def test_engine_waits_capture_delay_and_uses_fresh_frame(tmp_path: Path) -> None
     assert saved_img is not None
     assert float(saved_img.mean()) > 180.0
     engine.stop(join_timeout=1.0)
+
+
+def test_only_http_camera_is_rotated(tmp_path: Path) -> None:
+    """The dog camera (http stream) is turned by CAMERA_ROTATE; a webcam never is."""
+    frame = np.zeros((2, 3, 3), dtype=np.uint8)
+    frame[0, 0] = 255  # top-left pixel
+    capture = SimpleNamespace(isOpened=lambda: True, read=lambda: (True, frame), release=lambda: None)
+
+    def camera_for(source: str, rotate: int) -> CameraStream:
+        camera = create_camera(
+            WatchdogConfig(data_dir=tmp_path, camera_source=source, camera_rotate=rotate)
+        )
+        camera._capture_factory = lambda _source: capture
+        return camera
+
+    upside_down = camera_for("http://10.0.0.2:81/stream", 180).read_frame()
+    assert upside_down[1, 2].tolist() == [255, 255, 255]
+    assert camera_for("http://10.0.0.2:81/stream", 90).read_frame().shape == (3, 2, 3)
+    assert camera_for("0", 180).read_frame()[0, 0].tolist() == [255, 255, 255]
 
 
 def test_camera_stream_auto_reconnects_after_dropped_frame(
