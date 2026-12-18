@@ -21,8 +21,8 @@ print("[BOOT] Imports done")
 sonar = None  # created in main(), after MechDog()
 
 # Wi-Fi configuration (fill in before flashing to ESP32)
-SSID = "Serhat Arslan my glorious twink"
-PASSWORD = "20060618"
+SSID = "oplus_co_aphltq"
+PASSWORD = "pxgl0485"
 
 UDP_PORT = 5005
 MAX_DURATION = 2.0
@@ -359,3 +359,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
