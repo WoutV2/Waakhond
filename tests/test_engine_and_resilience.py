@@ -1,12 +1,18 @@
 """Offline integration & resilience tests for WatchdogEngine, CameraStream, Robot, and Storage."""
 from __future__ import annotations
 
+import runpy
+import socket
+import sys
+import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 import cv2
 import numpy as np
+import pytest
 from src.camera import CameraStream, SyntheticCamera
 from src.config import WatchdogConfig
 from src.detector import StationaryMotionDetector
@@ -20,7 +26,7 @@ from src.models import (
     WatchdogStatus,
 )
 from src.notifier import DiscordNotifier
-from src.robot_adapter import LocalMockRobotAdapter
+from src.robot_adapter import LocalMockRobotAdapter, UdpRobotAdapter
 from src.state import SharedWatchdogState
 from src.storage import IncidentStorage, OperatorControlChannel
 from src.vlm_analyzer import VlmAnalyzer
@@ -289,34 +295,90 @@ def test_camera_stream_auto_reconnects_after_dropped_frame(
     stream.close()
 
 
-def test_patrol_alternates_forward_backward_without_ultrasonic(tmp_path: Path) -> None:
-    """Verify patrol alternates Vooruit/Achteruit without querying ultrasonic distance."""
+def test_patrol_walks_watches_and_turns_on_distance(tmp_path: Path) -> None:
+    """Verify free path -> walk, failed reading -> stop, obstacle -> sit and watch, then turn."""
     config = WatchdogConfig(
         data_dir=tmp_path,
-        patrol_step_seconds=0.1,
-        settle_seconds=0.02,
+        settle_seconds=0.0,
         watch_window_seconds=0.05,
         mock_enable_beep=False,
     )
-
-    class NoSonarRobot(LocalMockRobotAdapter):
-        def read_distance_cm(self) -> float:
-            raise AssertionError("read_distance_cm should not be called during patrol")
-
-    robot = NoSonarRobot(enable_beep=False, simulate_delay=False)
+    robot = LocalMockRobotAdapter(
+        enable_beep=False,
+        simulate_delay=False,
+        distance_sequence=[
+            120.0, None, 6142.3, 20.0,  # walk, sensor error, missed echo, obstacle
+            289.3, 20.0, 52.0,  # still blocked despite one missed echo
+            20.0, 20.0, 20.0,  # too close to turn: back up
+            52.0, 52.0, 52.0,  # room again: turn
+            120.0,
+        ],
+    )
     engine, _ = create_test_engine(config, robot=robot)
+    engine.BACK_SECONDS = engine.TURN_SECONDS = 0.1
+    engine.TURNS = 1
 
-    visited = [engine._perform_patrol_step().name for _ in range(3)]
-    assert visited == ["Vooruit (1/2)", "Achteruit (2/2)", "Vooruit (1/2)"]
+    for _ in range(5):
+        engine._run_patrol_cycle()
 
-    actions = [cmd.action for cmd in robot.command_history]
-    assert actions == [
-        "stand", "forward", "stop",
-        "stand", "backward", "stop",
-        "stand", "forward", "stop",
+    assert [cmd.action for cmd in robot.command_history] == [
+        "stand", "distance", "forward",
+        "distance", "stop",
+        "distance", "distance", "stop", "sit",
+        "stand", "distance", "distance", "distance", "stop",
+        "distance", "distance", "distance", "backward",
+        "distance", "distance", "distance", "turn_right",
+        "distance", "forward",
     ]
-    assert "distance" not in actions
     engine.stop(join_timeout=1.0)
+
+
+def test_esp32_script_survives_sensor_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify a failing sensor is answered with an error instead of stopping the UDP server."""
+
+    class FakeSonar:
+        readings = [OSError("I2C"), 55]
+
+        def getDistance(self) -> int:
+            reading = self.readings.pop(0)
+            if isinstance(reading, Exception):
+                raise reading
+            return reading
+
+    fakes = {
+        "network": {},
+        "Hiwonder": {},
+        "HW_MechDog": {"MechDog": None},
+        "Hiwonder_IIC": {},
+    }
+    for name, attributes in fakes.items():
+        monkeypatch.setitem(sys.modules, name, SimpleNamespace(**attributes))
+    script = Path(__file__).parents[1] / "esp32" / "esp32_watchdog_template.py"
+    firmware = runpy.run_path(str(script))
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    firmware["start_udp_server"].__globals__.update(UDP_PORT=port, sonar=FakeSonar())
+    server = threading.Thread(
+        target=firmware["start_udp_server"],
+        args=(
+            SimpleNamespace(move=lambda *args: None),
+            SimpleNamespace(isconnected=lambda: True),
+            None,
+        ),
+        daemon=True,
+    )
+    server.start()
+    time.sleep(0.3)
+
+    robot = UdpRobotAdapter("01", "127.0.0.1", port, timeout_seconds=1.0)
+    assert robot.read_distance_cm() is None
+    assert robot.read_distance_cm() == 55.0
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.sendto(b"SHUTDOWN", ("127.0.0.1", port))
+    server.join(timeout=2.0)
+    assert not server.is_alive()
 
 
 def test_motion_ignored_when_not_sitting(tmp_path: Path) -> None:
