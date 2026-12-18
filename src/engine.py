@@ -240,6 +240,8 @@ class WatchdogEngine:
                 self._last_nonempty_boxes = []
                 self._last_nonempty_mode = "none"
 
+#-----------------------------patrol settings-----------------------------
+
     OBSTACLE_CM = 30      # closer than this = something in the way
     CLEAR_CM = 40         # room needed to turn; the sonar sees the floor at ~52 cm, so stay below
     NO_ECHO_CM = 500      # sonar returns e.g. 6142 or 6553 when it missed the echo
@@ -249,6 +251,7 @@ class WatchdogEngine:
     TURNS = 4             # ~180 degrees: TURN_RIGHT (50, -50) measured ~45 degrees per 2 s on the real dog
 
     STOP_SECONDS = 0.5  # wait after a stop command to let the robot settle before moving again
+    _straight_line_stop = 0
 
     CIRCLE_STRAIGHT_STEPS = 0     # straight steps between two arcs; 0 = tightest circle
     CIRCLE_STRAIGHT_SECONDS = 1.0  # length of one straight step (max 2.0)
@@ -335,7 +338,7 @@ class WatchdogEngine:
             self._circle_phase += 1
             seconds = self.CIRCLE_STRAIGHT_SECONDS
             status = self.robot.move_forward(seconds)
-            self.state.wait_or_stop(seconds)
+            self._sit_and_watch("pauze in patrouille") #hier stonden seconden 
         else:
             self._circle_phase = 0
             self._lap_turns += 1
@@ -345,7 +348,7 @@ class WatchdogEngine:
         # The ESP32 replies at the start of a movement, so wait until it is finished,
         # otherwise the next command cuts this one short.
         if status.status == "acknowledged":
-            self.state.wait_or_stop(seconds)
+            self.state.wait_or_stop(self.STEP_SECONDS)
         return status
 
     def _run_patrol_cycle(self) -> None:
@@ -392,7 +395,11 @@ class WatchdogEngine:
                     return
             else:
                 status = self.robot.move_forward(self.STEP_SECONDS)
-                self.state.wait_or_stop(self.STOP_SECONDS)
+                if self._straight_line_stop > 30:
+                    self._sit_and_watch("pauze in patrouille")
+                    self._straight_line_stop = 0
+                else:
+                    self._straight_line_stop += 1
 
         self.state.set_robot_status(status.status)
         if status.status != "acknowledged":
